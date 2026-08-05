@@ -133,7 +133,18 @@ password-protected files cannot be opened; and Markdown is a lossy target format
 
 ## Licence
 
-This application is internal work. Bundled third-party components retain their own licences,
-reproduced in `resources/licences/` and itemised in
-[compliance/LICENCE_INVENTORY.md](compliance/LICENCE_INVENTORY.md). MarkItDown is MIT licensed,
-© Microsoft Corporation.
+MIT — see [LICENSE](LICENSE).
+
+Bundled third-party components retain their own licences, reproduced in `resources/licences/` and
+itemised in [compliance/LICENCE_INVENTORY.md](compliance/LICENCE_INVENTORY.md). MarkItDown is MIT
+licensed, © Microsoft Corporation.
+
+## A note on what is not in this repository
+
+Two things are deliberately excluded and are regenerated rather than stored:
+
+- **The installer** (~116 MB) exceeds GitHub's 100 MB per-file limit. Build it with
+  `python tools\build_release.py`, and attach it to a GitHub Release if it needs distributing.
+- **The OCR models** (~38 MB of ONNX weights) are fetched and hash-verified at build time by
+  `python tools\fetch_models.py`. `resources/models/MANIFEST.json` **is** committed, so the
+  expected hashes travel with the repository and integrity stays verifiable.
