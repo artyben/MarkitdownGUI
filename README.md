@@ -1,0 +1,139 @@
+# MarkItDown GUI
+
+An offline Windows desktop application that converts business documents into Markdown for
+ingestion by AI tooling. Built on Microsoft's open-source
+[MarkItDown](https://github.com/microsoft/markitdown) library (MIT), with local OCR added for
+scanned documents.
+
+**Four defining properties.** It runs entirely offline with no network access of any kind; no
+document content or file identity is retained; nothing about your files is ever logged; and it
+installs per-user without administrator rights from a single `.exe`.
+
+---
+
+## For reviewers
+
+Start with **[compliance/COMPLIANCE_PACK.md](compliance/COMPLIANCE_PACK.md)** — a self-contained
+pack written for someone who has never seen the project.
+
+The quickest meaningful verification is the application's own self-check, run against an installed
+copy. It takes about a minute and reports on every control the pack describes:
+
+```bash
+"%LOCALAPPDATA%\Programs\MarkItDownGUI\MarkItDownGUI.exe" --self-check "%USERPROFILE%\Desktop\selfcheck.txt"
+```
+
+| Document | Purpose |
+|---|---|
+| [compliance/COMPLIANCE_PACK.md](compliance/COMPLIANCE_PACK.md) | Master pack: overview, data flow, network, retention, privileges, threat model, support |
+| [compliance/SBOM-cyclonedx.json](compliance/SBOM-cyclonedx.json) | CycloneDX 1.6 SBOM — 57 shipped components |
+| [compliance/LICENCE_INVENTORY.md](compliance/LICENCE_INVENTORY.md) | Licence analysis. No GPL or AGPL in the product |
+| [compliance/TEST_REPORT.md](compliance/TEST_REPORT.md) | Test results, generated from a real run |
+| [compliance/PERFORMANCE_REPORT.md](compliance/PERFORMANCE_REPORT.md) | Timing and memory measurements |
+| [SOFTWARE_SPECIFICATION.md](SOFTWARE_SPECIFICATION.md) | Full technical specification |
+
+## For users
+
+**[USER_GUIDE.md](USER_GUIDE.md)** — installing, converting, and what each option does.
+
+---
+
+## For developers
+
+### Layout
+
+```
+src/markitdown_gui/
+  engine/          Conversion, OCR, egress guard, temp lifecycle, logging policy
+    ocr/           OCR engine, rasterisation, table recognition, merge logic
+  gui/             Tkinter interface, UI state machine, settings
+packaging/         PyInstaller spec, runtime hook, Inno Setup script
+tools/             Build, model fetch, licence collection, profiling, checks
+tests/             126 tests, including three build-gating compliance suites
+compliance/        The review pack
+```
+
+The engine never imports from the GUI. All security-relevant behaviour lives in the engine so it
+sits in one auditable place.
+
+### Setting up
+
+```bash
+py -3.12 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r build\requirements.lock -r build\requirements-dev.txt
+.venv\Scripts\python.exe tools\fetch_models.py
+```
+
+`tools/fetch_models.py` is the **only** part of the project permitted to use the network. It
+downloads the OCR models once, at build time, and records their hashes; the application itself
+loads them from local paths and would be blocked by its own egress guard if it tried otherwise.
+
+### Running
+
+```bash
+python -m markitdown_gui                                  # the GUI
+python tools\convert_folder.py <input> <output_folder>    # headless, for testing
+```
+
+### Testing and building
+
+```bash
+python -m pytest                                  # full suite
+python -m pytest -m stress                        # hostile-input suite only
+python tools\build_release.py --version 0.1.1     # gated release build
+```
+
+The release build verifies model hashes, runs the test suite, collects licence notices, freezes
+with PyInstaller, self-checks the frozen artefact, compiles the installer, and records the
+SHA-256. **If any gate fails, no installer is produced.**
+
+Build output defaults to a sibling directory of the project, keeping ~300 MB of regenerable
+artefacts out of the source tree; override with `MDGUI_BUILD_ROOT`.
+
+### Before sharing the project
+
+```bash
+python tools\check_no_identifying_info.py --dist <build>\dist\MarkItDownGUI
+```
+
+Scans source, documentation and compiled binaries for developer usernames, machine names,
+personal paths and email addresses. Third-party licence texts are excluded, since they
+legitimately contain upstream contributors' names.
+
+---
+
+## Deliberate design decisions
+
+Each of these was a judgement call worth recording, because the reasoning is not obvious from
+the code alone.
+
+- **Network converters are removed, not disabled.** MarkItDown ships six network-capable
+  converters, two of which upload documents to Azure. Configuration alone would be a single point
+  of failure, so four independent controls are used instead. The runtime guard has already
+  earned its place: it caught a third-party library attempting to download a model mid-development.
+- **No generative model, anywhere.** Diagram *structure* is not recovered because doing so would
+  require a vision model that would infer relationships that may not exist. Every character of
+  output originates in the source document.
+- **Tkinter over PySide6.** Ships with Python: no extra SBOM entry, no LGPL conversation,
+  ~150 MB smaller. Less pretty, and worth it.
+- **pypdfium2, never PyMuPDF.** PyMuPDF is the obvious choice for PDF rasterisation and is
+  AGPL-3.0 — incompatible with distributing this application.
+- **ExifTool is not bundled**, so EXIF metadata is unavailable and audio is unsupported. It is
+  GPL-licensed and has a documented history of remote-code-execution vulnerabilities; OCR gives
+  more value from images than metadata would.
+- **One-folder packaging, no UPX.** One-file packaging unpacks to `%TEMP%` on every launch and,
+  like UPX compression, is a well-known trigger for antivirus and application-control heuristics.
+
+## Known limitations
+
+Diagram structure, SmartArt and Visio are not supported; complex multi-column PDF layouts convert
+imperfectly; OCR runs at roughly a second per page and its accuracy varies with scan quality;
+password-protected files cannot be opened; and Markdown is a lossy target format. See
+[compliance/COMPLIANCE_PACK.md](compliance/COMPLIANCE_PACK.md) §9.
+
+## Licence
+
+This application is internal work. Bundled third-party components retain their own licences,
+reproduced in `resources/licences/` and itemised in
+[compliance/LICENCE_INVENTORY.md](compliance/LICENCE_INVENTORY.md). MarkItDown is MIT licensed,
+© Microsoft Corporation.

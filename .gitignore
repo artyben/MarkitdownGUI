@@ -1,0 +1,60 @@
+# --- Build artefacts that must never be committed ----------------------------------------
+
+# The installer is ~116 MB and exceeds GitHub's 100 MB per-file hard limit, so a push
+# containing it is rejected outright. Distribute it as a GitHub Release asset instead
+# (Releases allow files up to 2 GB).
+release/
+*.exe
+*.msi
+
+# PyInstaller / Inno Setup output. Regenerate with: python tools/build_release.py
+dist/
+work/
+*.spec.bak
+
+# --- Machine-learning models -------------------------------------------------------------
+#
+# ~38 MB of ONNX weights. Deliberately not committed: they are byte-identical downloads that
+# tools/fetch_models.py fetches and hash-verifies at build time. MANIFEST.json IS committed,
+# so the expected hashes travel with the repository and integrity remains verifiable.
+resources/models/*.onnx
+
+# --- Python ------------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# --- Editors and OS ----------------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# --- Local scratch -----------------------------------------------------------------------
+# Working notes and self-check output. Not part of the project.
+selfcheck*.txt
+*.local.md
+scratch/
+
+# --- Project correspondence ---------------------------------------------------------------
+#
+# Planning documents and progress reports written during development. They are addressed to a
+# specific reader ("awaiting sign-off", "I'd raise this with the security team") and are
+# working correspondence rather than project documentation. Kept locally, excluded from the
+# repository. Their durable technical content lives in SOFTWARE_SPECIFICATION.md,
+# README.md and compliance/.
+PROJECT_PLAN.md
+OCR_DESIGN.md
+ENGINE_CHECKPOINT.md
+INSTALLER_CHECKPOINT.md
+FEATURE_PLAN_image_export.md

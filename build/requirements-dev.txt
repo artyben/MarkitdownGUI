@@ -1,0 +1,13 @@
+# Build- and test-time tooling ONLY. None of this is redistributed in the product.
+# The shipped runtime dependency set is build/requirements.lock.
+#
+#   pytest   test runner
+#   fpdf2    generates PDF fixtures for the test corpus (test-only; not imported by the app)
+#
+# Also used at build time, installed on demand:
+#   pyinstaller       packaging (GPL-2.0 with bootloader exception - see LICENCE_INVENTORY §3.3)
+#   pip-licenses      licence inventory generation
+#   cyclonedx-bom     SBOM generation
+
+pytest==9.1.1
+fpdf2

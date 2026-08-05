@@ -1,0 +1,168 @@
+"""Requirement A3 — no logging of file names, paths or content.
+**Build-gating: failure blocks release.**
+
+The central test converts the whole corpus with diagnostics *forced on at maximum verbosity* —
+the most hostile configuration the product allows — using a file whose name and content are
+deliberately distinctive, then asserts that neither ever reaches a log record.
+
+This is the evidence cited in the compliance pack for the logging policy.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+import pytest
+
+from markitdown_gui.engine import safelog
+from markitdown_gui.engine.converter import Converter
+from tests.conftest import SECRET_CONTENT, SECRET_STEM
+
+
+@pytest.fixture(autouse=True)
+def _restore_logging():
+    yield
+    safelog.clear_sensitive()
+    safelog.configure_logging(enabled=False)
+
+
+# --- the policy in its default state ---------------------------------------------------------
+
+
+def test_logging_is_disabled_by_default(tmp_path):
+    safelog.configure_logging(enabled=False)
+    logging.getLogger("anything").error("C:\\Users\\testuser\\Secret.pdf")
+    assert not list(tmp_path.glob("**/*.log")), "No log file may be created when disabled"
+
+
+# --- redaction primitives --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        r"C:\Users\testuser\Documents\Q4 Board Pack.pdf",
+        r"c:/users/testuser/documents/report.docx",
+        r"\\fileserver\finance\payroll.xlsx",
+        "/home/user/documents/contract.docx",
+        "file:///D:/stuff/thing.pptx",
+        "invoice_2026.pdf",
+        "Some Very Private Deck.pptx",
+    ],
+)
+def test_path_like_text_is_redacted(text):
+    result = safelog.redact(f"Processing {text} now")
+    assert safelog.REDACTED in result
+    # No recognisable fragment of the original may survive.
+    for fragment in ("Users", "testuser", "payroll", "contract", "invoice", "Private", "fileserver"):
+        assert fragment not in result
+
+
+def test_registered_values_are_redacted_even_when_not_path_shaped():
+    safelog.register_sensitive("Zephyrine")
+    assert "Zephyrine" not in safelog.redact("the document Zephyrine was converted")
+
+
+def test_ordinary_prose_is_left_alone():
+    text = "Conversion completed successfully in 4 seconds with 2 warnings"
+    assert safelog.redact(text) == text
+
+
+def test_longest_match_wins():
+    """A full path must be redacted as one unit, not leave its own basename behind."""
+    safelog.register_sensitive(r"C:\Docs\Secret Plan.pdf")
+    result = safelog.redact(r"opened C:\Docs\Secret Plan.pdf ok")
+    assert "Secret" not in result and "Plan" not in result
+
+
+# --- the build gate --------------------------------------------------------------------------
+
+
+def _all_log_text(log_dir: Path) -> str:
+    return "\n".join(
+        p.read_text(encoding="utf-8", errors="replace")
+        for p in log_dir.glob("*.log*")
+    )
+
+
+def test_no_filename_or_content_reaches_the_log_under_full_verbosity(
+    corpus, tmp_path, default_options
+):
+    """The gate. Converts everything with diagnostics at DEBUG and checks the log is clean."""
+    log_dir = tmp_path / "logs"
+    safelog.configure_logging(enabled=True, log_dir=log_dir, level=logging.DEBUG)
+
+    converter = Converter(ocr=default_options)
+    for path in sorted(corpus.iterdir()):
+        if not path.is_file():
+            continue
+        try:
+            converter.convert_file(path)
+        except Exception:
+            # Failures are expected for the corrupt/empty/unsupported fixtures — and are
+            # precisely the paths most likely to log something careless.
+            pass
+
+    # Prove the logging pipeline is actually live before asserting what is absent from it.
+    # Without this the test would pass vacuously if no handler were attached at all.
+    logging.getLogger("test.canary").error("CANARY-PIPELINE-ALIVE")
+
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+
+    text = _all_log_text(log_dir)
+
+    assert "CANARY-PIPELINE-ALIVE" in text, (
+        "Logging was not actually capturing anything, so this test proves nothing"
+    )
+
+    assert SECRET_STEM not in text, "A file name reached the log"
+    assert SECRET_CONTENT not in text, "Document content reached the log"
+    assert str(corpus) not in text, "A directory path reached the log"
+
+    for name in ("text_layer.pdf", "scanned.pdf", "deck.pptx", "figures.xlsx", "corrupt.pdf"):
+        assert name not in text, f"File name '{name}' reached the log"
+
+    # Nothing that looks like a Windows path may appear either.
+    assert ":\\" not in text.replace(safelog.REDACTED, ""), "A Windows path reached the log"
+
+
+def test_exception_tracebacks_are_redacted(tmp_path):
+    """Tracebacks are rendered by the formatter, after filters run, and embed source paths.
+
+    This is the gap that a record-level filter alone cannot close, which is why a redacting
+    Formatter exists.
+    """
+    log_dir = tmp_path / "logs"
+    safelog.configure_logging(enabled=True, log_dir=log_dir, level=logging.DEBUG)
+    safelog.register_sensitive(r"C:\Secret\Board Pack.pdf")
+
+    log = logging.getLogger("test.traceback")
+    try:
+        raise ValueError(r"failed on C:\Secret\Board Pack.pdf")
+    except ValueError:
+        log.exception("conversion failed")
+
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+
+    text = _all_log_text(log_dir)
+    assert "Board Pack" not in text
+    assert "C:\\Secret" not in text
+
+
+def test_third_party_loggers_are_captured(tmp_path):
+    """A chatty dependency must not be able to bypass the policy with its own logger."""
+    log_dir = tmp_path / "logs"
+    safelog.configure_logging(enabled=True, log_dir=log_dir, level=logging.DEBUG)
+
+    logging.getLogger("some.vendor.library").warning(
+        r"could not parse C:\Users\testuser\Confidential.pdf"
+    )
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+
+    text = _all_log_text(log_dir)
+    assert "Confidential" not in text
+    assert "Users" not in text

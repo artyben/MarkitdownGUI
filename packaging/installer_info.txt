@@ -1,0 +1,43 @@
+MarkItDown GUI
+==============
+
+Converts business documents (PDF, Word, PowerPoint, Excel, Outlook messages,
+EPub, HTML, CSV and images) into Markdown for use with AI tooling.
+
+
+HOW THIS APPLICATION HANDLES YOUR FILES
+---------------------------------------
+
+  * Everything happens on this computer. The application makes NO network
+    connections of any kind. It does not upload files, call any cloud service,
+    check for updates, or send usage data.
+
+  * Your documents are read, converted in memory, and written only to the
+    output folder you choose. Nothing is copied anywhere else.
+
+  * Nothing is retained. There is no file history, no cache of document
+    content, and no logging of file names or paths.
+
+  * Scanned documents and images are read using OCR that runs entirely on
+    this machine, using models included in this installation.
+
+
+INSTALLATION
+------------
+
+  * Installs to your own user profile. NO ADMINISTRATOR RIGHTS ARE REQUIRED.
+  * Installs no service, driver, or system component.
+  * Makes no changes to file associations or system settings.
+  * Can be removed at any time from Settings > Apps.
+
+Approximately 300 MB of disk space is required.
+
+
+LIMITATIONS
+-----------
+
+  * Diagrams and flowcharts: text labels are extracted, but the relationships
+    between boxes (the arrows) are not. Nothing is guessed or invented.
+  * Audio files are not supported.
+  * Password-protected files cannot be opened.
+  * Markdown is a simplified format: precise layout and formatting are lost.

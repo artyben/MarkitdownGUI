@@ -1,0 +1,163 @@
+"""Shared fixtures.
+
+The test corpus is *generated* rather than committed, so the repository carries no binary
+blobs and the fixtures are auditable as code.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+#: Deliberately distinctive strings. The A3 logging test asserts that none of these ever reach a
+#: log record, so they must not resemble ordinary prose.
+SECRET_STEM = "Zephyrine-Q4-Boardpack-CONFIDENTIAL"
+SECRET_CONTENT = "Xylophone-Quarantine-Marker-8817"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _bootstrap_engine():
+    """Bootstrap once per session, exactly as the application does."""
+    from markitdown_gui.engine import bootstrap
+
+    bootstrap(diagnostics=False)
+
+
+@pytest.fixture(scope="session")
+def corpus(tmp_path_factory) -> Path:
+    """A small corpus covering every interesting conversion path."""
+    import cv2
+    from fpdf import FPDF
+
+    root = tmp_path_factory.mktemp("corpus")
+
+    # --- text-layer PDF, 2 pages ---
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 16)
+    pdf.cell(0, 12, "Quarterly Operations Report", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("helvetica", size=11)
+    # new_x/new_y return the cursor to the left margin; without them a zero-width multi_cell
+    # leaves x at the right margin and the next call has no room to render.
+    for _ in range(6):
+        pdf.multi_cell(
+            0, 7,
+            "Revenue increased twelve percent across the northern region during the third "
+            "quarter, with headcount flat at one hundred and forty eight employees.",
+            new_x="LMARGIN", new_y="NEXT",
+        )
+    pdf.add_page()
+    pdf.set_font("helvetica", size=11)
+    for _ in range(6):
+        pdf.multi_cell(
+            0, 7, "Appendix figures are drawn from the consolidated ledger.",
+            new_x="LMARGIN", new_y="NEXT",
+        )
+    pdf.output(str(root / "text_layer.pdf"))
+
+    # --- scanned PDF: an image of text, no text layer ---
+    page = np.full((1100, 850, 3), 255, dtype=np.uint8)
+    y = 140
+    for line in ("SCANNED DOCUMENT", "No text layer exists here.",
+                 "Invoice number INV-2026-0847", "Amount due 4250.00 GBP"):
+        cv2.putText(page, line, (60, y), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (10, 10, 10), 2)
+        y += 90
+    scan = root / "_scan.png"
+    cv2.imwrite(str(scan), page)
+    pdf = FPDF(unit="pt", format=(612, 792))
+    pdf.add_page()
+    pdf.image(str(scan), x=0, y=0, w=612, h=792)
+    pdf.output(str(root / "scanned.pdf"))
+    scan.unlink()
+
+    # --- image of a table ---
+    table = np.full((420, 900, 3), 255, dtype=np.uint8)
+    cols = [40, 300, 500, 700]
+    rows = [80, 160, 240, 320]
+    cells = [["Region", "Q1", "Q2", "Q3"],
+             ["North", "1200", "1450", "1610"],
+             ["South", "980", "1020", "1105"],
+             ["East", "1340", "1290", "1388"]]
+    for r, row in enumerate(cells):
+        for c, cell in enumerate(row):
+            cv2.putText(table, cell, (cols[c], rows[r]), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.9, (0, 0, 0), 2)
+    for r in rows:
+        cv2.line(table, (20, r + 18), (880, r + 18), (0, 0, 0), 2)
+    for x in (20, 280, 480, 680, 880):
+        cv2.line(table, (x, 40), (x, 340), (0, 0, 0), 2)
+    cv2.imwrite(str(root / "table_image.png"), table)
+
+    # --- PPTX with chart and embedded picture ---
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.util import Inches
+
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[1])
+    slide.shapes.title.text = "Board Update"
+    slide.placeholders[1].text = "Trading ahead of plan\nTwo new sites opened"
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    slide.shapes.title.text = "Revenue by Quarter"
+    data = CategoryChartData()
+    data.categories = ["Q1", "Q2", "Q3", "Q4"]
+    data.add_series("Revenue", (1200, 1450, 1610, 1720))
+    slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(2),
+                           Inches(8), Inches(4.5), data)
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    slide.shapes.title.text = "Table"
+    slide.shapes.add_picture(str(root / "table_image.png"), Inches(1), Inches(2), width=Inches(7))
+    prs.save(str(root / "deck.pptx"))
+
+    # --- XLSX ---
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Sales"
+    for row in cells:
+        ws.append(row)
+    wb.create_sheet("Notes").append(["All figures in GBP thousands"])
+    wb.save(str(root / "figures.xlsx"))
+
+    # --- plain formats ---
+    (root / "contacts.csv").write_text("name,role\nA Patel,Ops\nJ Okafor,Finance\n", encoding="utf-8")
+    (root / "config.json").write_text(json.dumps({"retention_days": 30}), encoding="utf-8")
+    (root / "notice.html").write_text(
+        "<html><body><h1>Notice</h1><p>Access is <b>restricted</b>.</p></body></html>",
+        encoding="utf-8",
+    )
+    (root / "readme.txt").write_text("Plain text file.\n", encoding="utf-8")
+
+    # --- edge cases ---
+    (root / "empty.txt").write_bytes(b"")
+    (root / "corrupt.pdf").write_bytes(b"%PDF-1.4\nnot actually a pdf\n")
+    (root / "recording.wav").write_bytes(b"RIFF\x00\x00\x00\x00WAVEfmt ")
+
+    # --- a file whose NAME and CONTENT are distinctive, for the A3 logging test ---
+    (root / f"{SECRET_STEM}.txt").write_text(
+        f"{SECRET_CONTENT}\nSensitive body text.\n", encoding="utf-8"
+    )
+
+    return root
+
+
+@pytest.fixture
+def default_options():
+    from markitdown_gui.engine.converter import OcrOptions
+
+    return OcrOptions(enabled=True, mode="auto", mark=True, tables=True)
+
+
+@pytest.fixture
+def no_ocr_options():
+    from markitdown_gui.engine.converter import OcrOptions
+
+    return OcrOptions(enabled=False)

@@ -1,0 +1,165 @@
+"""One-command reproducible release build — specification §10.3.
+
+Runs the full pipeline, with the compliance tests as **gates**: if any of them fails, no
+artefact is produced. That is the point — the A1/A2/A3 tests are not advisory.
+
+    python tools\\build_release.py --version 0.1.0
+
+Steps:
+    1. verify bundled model hashes against the manifest
+    2. run the test suite (build gate)
+    3. collect third-party licence texts
+    4. PyInstaller build
+    5. verify the frozen application (self-check, run against the built artefact)
+    6. Inno Setup installer
+    7. record SHA-256 of the installer and write a build report
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+#: Build output location. Defaults to a sibling of the project so that large, regenerable
+#: artefacts (~300 MB per build) stay out of the source tree — and, in particular, out of any
+#: cloud-synced folder the project may live in. Override with MDGUI_BUILD_ROOT.
+BUILD_ROOT = Path(
+    os.environ.get("MDGUI_BUILD_ROOT") or (PROJECT_ROOT.parent / "markitdown-gui-build")
+)
+DIST = BUILD_ROOT / "dist"
+WORK = BUILD_ROOT / "work"
+RELEASE = BUILD_ROOT / "release"
+
+ISCC_CANDIDATES = [
+    Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Inno Setup 6" / "ISCC.exe",
+    Path(r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"),
+    Path(r"C:\Program Files\Inno Setup 6\ISCC.exe"),
+]
+
+
+def run(label: str, command: list[str], cwd: Path | None = None) -> None:
+    print(f"\n=== {label} ===")
+    result = subprocess.run(command, cwd=str(cwd or PROJECT_ROOT))
+    if result.returncode != 0:
+        raise SystemExit(f"BUILD FAILED at: {label} (exit {result.returncode})")
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest().upper()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--version", default="0.1.0")
+    parser.add_argument("--skip-tests", action="store_true",
+                        help="NOT for release builds; development convenience only")
+    args = parser.parse_args()
+
+    python = sys.executable
+    started = datetime.now(timezone.utc)
+    print(f"MarkItDown GUI release build {args.version}")
+    print(f"Started {started.isoformat()}")
+
+    # 1 - models must match their recorded hashes
+    run("Verify bundled models", [python, "tools/fetch_models.py", "--verify"])
+
+    # 2 - build gate
+    if args.skip_tests:
+        print("\n!! TESTS SKIPPED - this artefact must not be released !!")
+    else:
+        run("Test suite (build gate: A1/A2/A3 compliance)", [python, "-m", "pytest", "-q"])
+
+    # 3 - licence notices
+    run("Collect licence texts", [python, "tools/collect_licences.py"])
+
+    # 4 - freeze
+    for stale in (DIST / "MarkItDownGUI", WORK):
+        if stale.exists():
+            shutil.rmtree(stale, ignore_errors=True)
+    run("PyInstaller build", [
+        python, "-m", "PyInstaller", "packaging/markitdown_gui.spec", "--noconfirm",
+        "--distpath", str(DIST), "--workpath", str(WORK),
+    ])
+
+    # 5 - verify the artefact we just built, not the source tree
+    app = DIST / "MarkItDownGUI" / "MarkItDownGUI.exe"
+    if not app.is_file():
+        raise SystemExit("BUILD FAILED: application executable not produced")
+    report = BUILD_ROOT / "selfcheck.txt"
+    print("\n=== Frozen application self-check ===")
+    result = subprocess.run([str(app), "--self-check", str(report)])
+    if report.is_file():
+        print(report.read_text(encoding="utf-8"))
+    if result.returncode != 0:
+        raise SystemExit("BUILD FAILED: the frozen application failed its self-check")
+
+    # 6 - installer
+    iscc = next((p for p in ISCC_CANDIDATES if p.is_file()), None)
+    if iscc is None:
+        raise SystemExit("BUILD FAILED: Inno Setup (ISCC.exe) not found")
+    RELEASE.mkdir(parents=True, exist_ok=True)
+    run("Inno Setup installer", [
+        str(iscc), "installer.iss",
+        f"/DAppVersion={args.version}",
+        f"/DSourceDir={DIST / 'MarkItDownGUI'}",
+        f"/DOutputDir={RELEASE}",
+    ], cwd=PROJECT_ROOT / "packaging")
+
+    # 7 - provenance
+    installer = RELEASE / f"MarkItDownGUI-{args.version}-Setup.exe"
+    if not installer.is_file():
+        raise SystemExit("BUILD FAILED: installer not produced")
+
+    digest = sha256(installer)
+    installed_size = sum(
+        f.stat().st_size for f in (DIST / "MarkItDownGUI").rglob("*") if f.is_file()
+    )
+    finished = datetime.now(timezone.utc)
+
+    lines = [
+        "# Build Report",
+        "",
+        f"- **Product:** MarkItDown GUI {args.version}",
+        f"- **Built (UTC):** {finished.isoformat()}",
+        f"- **Duration:** {(finished - started).total_seconds():.0f} s",
+        f"- **Python:** {sys.version.split()[0]}",
+        f"- **Tests:** {'SKIPPED - NOT RELEASABLE' if args.skip_tests else 'passed (build gate)'}",
+        f"- **Frozen self-check:** passed",
+        "",
+        "## Artefact",
+        "",
+        f"- **Installer:** `{installer.name}`",
+        f"- **Installer size:** {installer.stat().st_size / 1e6:.1f} MB",
+        f"- **Installed size:** {installed_size / 1e6:.1f} MB",
+        f"- **SHA-256:** `{digest}`",
+        "",
+        "Verify with:",
+        "",
+        "```",
+        f"Get-FileHash {installer.name} -Algorithm SHA256",
+        "```",
+        "",
+    ]
+    report_path = RELEASE / f"BUILD_REPORT-{args.version}.md"
+    report_path.write_text("\n".join(lines), encoding="utf-8")
+
+    print("\n" + "=" * 64)
+    print(f"BUILD SUCCEEDED\n  {installer}\n  SHA-256 {digest}")
+    print(f"  Report: {report_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
