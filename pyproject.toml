@@ -1,0 +1,127 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "markitdown-gui"
+description = "Offline desktop application converting business documents to Markdown."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { file = "LICENSE" }
+dynamic = ["version"]
+
+[project.scripts]
+markitdown-gui = "markitdown_gui.gui.app:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "markitdown_gui.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+
+# ---------------------------------------------------------------------------------------
+# Lint and format
+# ---------------------------------------------------------------------------------------
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tools", "tests", "packaging"]
+extend-exclude = ["*.spec"]
+
+[tool.ruff.lint]
+select = [
+    "F",    # pyflakes
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "I",    # import ordering
+    "N",    # PEP 8 naming
+    "D",    # docstring presence and formatting
+    "UP",   # modern syntax
+    "ANN",  # type annotation completeness
+    "B",    # bugbear
+    "A",    # shadowed builtins
+    "C4",   # comprehensions
+    "SIM",  # simplifications
+    "PTH",  # pathlib over os.path
+    "RET",  # return-statement consistency
+    "ARG",  # unused arguments
+    "TRY",  # exception-handling antipatterns
+    "BLE",  # blind except
+    "EM",   # exception message formatting
+    "RSE",  # raise formatting
+    "PL",   # pylint subset
+    "RUF",  # ruff-specific
+]
+ignore = [
+    "D203",    # incompatible with D211; D211 is the chosen style
+    "D213",    # incompatible with D212; D212 is the chosen style
+    "TRY003",  # long messages inline: this project favours readable user-facing errors
+    "PLR2004", # magic values: tuned thresholds are named constants where it matters
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+# Tests document intent in their names and bodies; module docstrings still required.
+"tests/*" = [
+    "D103",    # test functions do not need docstrings when the name states the assertion
+    "PLR0915", # test bodies may be long and linear
+    "ARG001",  # pytest fixtures are injected but not always referenced directly
+]
+# The runtime hook executes before the application and has no importable context.
+"packaging/rthook_block_converters.py" = ["E402"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+
+
+# ---------------------------------------------------------------------------------------
+# Static typing
+# ---------------------------------------------------------------------------------------
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src", "tools", "packaging/launcher.py"]
+strict = true
+warn_unreachable = true
+show_error_codes = true
+pretty = true
+
+# Third-party packages that ship no type information.
+[[tool.mypy.overrides]]
+module = [
+    "markitdown.*",
+    "rapidocr.*",
+    "rapid_table.*",
+    "pdfplumber.*",
+    "pypdfium2.*",
+    "cv2.*",
+    "fpdf.*",
+    "pptx.*",
+    "openpyxl.*",
+]
+ignore_missing_imports = true
+
+# Tk is dynamically typed in ways that defeat strict mode for widget attributes.
+[[tool.mypy.overrides]]
+module = "markitdown_gui.gui.*"
+disallow_any_expr = false
+
+
+# ---------------------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------------------
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+addopts = "-q --strict-markers"
+markers = [
+    "stress: hostile and edge-case inputs. Run in isolation with -m stress.",
+]
+filterwarnings = ["ignore::DeprecationWarning"]

@@ -7,12 +7,13 @@ artefact is produced. That is the point — the A1/A2/A3 tests are not advisory.
 
 Steps:
     1. verify bundled model hashes against the manifest
-    2. run the test suite (build gate)
-    3. collect third-party licence texts
-    4. PyInstaller build
-    5. verify the frozen application (self-check, run against the built artefact)
-    6. Inno Setup installer
-    7. record SHA-256 of the installer and write a build report
+    2. run the code quality gates: ruff check, ruff format --check, mypy --strict
+    3. run the test suite (build gate)
+    4. collect third-party licence texts
+    5. PyInstaller build
+    6. verify the frozen application (self-check, run against the built artefact)
+    7. Inno Setup installer
+    8. record SHA-256 of the installer and write a build report
 """
 
 from __future__ import annotations
@@ -65,6 +66,8 @@ def main() -> int:
     parser.add_argument("--version", default="0.1.0")
     parser.add_argument("--skip-tests", action="store_true",
                         help="NOT for release builds; development convenience only")
+    parser.add_argument("--skip-quality", action="store_true",
+                        help="NOT for release builds; skips lint, format and type gates")
     args = parser.parse_args()
 
     python = sys.executable
@@ -75,7 +78,15 @@ def main() -> int:
     # 1 - models must match their recorded hashes
     run("Verify bundled models", [python, "tools/fetch_models.py", "--verify"])
 
-    # 2 - build gate
+    # 2 - code quality gates (configuration in pyproject.toml)
+    if args.skip_quality:
+        print("\n!! QUALITY GATES SKIPPED - this artefact must not be released !!")
+    else:
+        run("Lint (ruff)", [python, "-m", "ruff", "check", "."])
+        run("Format check (ruff)", [python, "-m", "ruff", "format", "--check", "."])
+        run("Static types (mypy --strict)", [python, "-m", "mypy"])
+
+    # 3 - build gate
     if args.skip_tests:
         print("\n!! TESTS SKIPPED - this artefact must not be released !!")
     else:
@@ -135,6 +146,8 @@ def main() -> int:
         f"- **Built (UTC):** {finished.isoformat()}",
         f"- **Duration:** {(finished - started).total_seconds():.0f} s",
         f"- **Python:** {sys.version.split()[0]}",
+        f"- **Quality gates:** "
+        f"{'SKIPPED - NOT RELEASABLE' if args.skip_quality else 'ruff, ruff format, mypy --strict: passed'}",
         f"- **Tests:** {'SKIPPED - NOT RELEASABLE' if args.skip_tests else 'passed (build gate)'}",
         f"- **Frozen self-check:** passed",
         "",
