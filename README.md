@@ -131,6 +131,13 @@ imperfectly; OCR runs at roughly a second per page and its accuracy varies with 
 password-protected files cannot be opened; and Markdown is a lossy target format. See
 [compliance/COMPLIANCE_PACK.md](compliance/COMPLIANCE_PACK.md) §9.
 
+## Development
+
+Conventions, toolchain and review rules are in [CONTRIBUTING.md](CONTRIBUTING.md). Lint, format,
+type and test gates all run in `tools/build_release.py`; no installer is produced if any fails.
+
+This project was developed with assistance from Claude (Anthropic).
+
 ## Licence
 
 MIT — see [LICENSE](LICENSE).
