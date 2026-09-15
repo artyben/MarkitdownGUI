@@ -23,9 +23,9 @@ _log = get_logger(__name__)
 class Coverage(Enum):
     """How much usable text a page's own text layer provides."""
 
-    HIGH = "high"      # Text layer is authoritative; OCR image regions only.
-    MIXED = "mixed"    # Some text, but sparse; OCR the page and suppress duplicates.
-    NONE = "none"      # A scan. Full-page OCR.
+    HIGH = "high"  # Text layer is authoritative; OCR image regions only.
+    MIXED = "mixed"  # Some text, but sparse; OCR the page and suppress duplicates.
+    NONE = "none"  # A scan. Full-page OCR.
 
 
 #: A typeset A4 page holds roughly 2,000-3,000 characters. These thresholds are deliberately

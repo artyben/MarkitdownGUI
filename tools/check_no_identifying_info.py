@@ -23,6 +23,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
+
 def _local_identity_patterns() -> list[tuple[str, re.Pattern[bytes]]]:
     """Patterns derived from *this* machine.
 
@@ -54,9 +55,7 @@ def _local_identity_patterns() -> list[tuple[str, re.Pattern[bytes]]]:
 
     profile = os.environ.get("USERPROFILE")
     if profile:
-        patterns.append(
-            ("User profile path", re.compile(rb"(?i)" + re.escape(profile).encode()))
-        )
+        patterns.append(("User profile path", re.compile(rb"(?i)" + re.escape(profile).encode())))
 
     # Personal cloud-sync and build directories that would reveal folder structure.
     patterns.append(("OneDrive path", re.compile(rb"(?i)[A-Za-z]:\\+[^\s\"'<>|]*onedrive")))
@@ -82,13 +81,17 @@ PATTERNS: list[tuple[str, re.Pattern[bytes]]] = _local_identity_patterns()
 
 #: Files and directories that are permitted to match.
 EXCLUDED_DIRS = {
-    ".git", ".venv", "__pycache__", ".pytest_cache", "node_modules",
-    "licences",   # third-party contributor names; required for licence compliance
-    "release",    # compiled installer, scanned separately via --dist
-    "build",      # generated dependency reports
+    ".git",
+    ".venv",
+    "__pycache__",
+    ".pytest_cache",
+    "node_modules",
+    "licences",  # third-party contributor names; required for licence compliance
+    "release",  # compiled installer, scanned separately via --dist
+    "build",  # generated dependency reports
 }
 EXCLUDED_NAMES = {
-    "check_no_identifying_info.py",   # this file contains the patterns themselves
+    "check_no_identifying_info.py",  # this file contains the patterns themselves
     "licences_full.md",
 }
 
@@ -102,7 +105,17 @@ ALLOWED = [
 ]
 
 TEXT_SUFFIXES = {
-    ".py", ".md", ".txt", ".iss", ".spec", ".json", ".toml", ".cfg", ".ini", ".yaml", ".yml",
+    ".py",
+    ".md",
+    ".txt",
+    ".iss",
+    ".spec",
+    ".json",
+    ".toml",
+    ".cfg",
+    ".ini",
+    ".yaml",
+    ".yml",
 }
 
 
@@ -171,8 +184,12 @@ def report(title: str, findings: list[tuple[Path, str, str]], root: Path) -> int
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dist", type=Path, default=None,
-                        help="also scan a built application directory (all file types)")
+    parser.add_argument(
+        "--dist",
+        type=Path,
+        default=None,
+        help="also scan a built application directory (all file types)",
+    )
     args = parser.parse_args()
 
     issues = report(

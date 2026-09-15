@@ -31,19 +31,33 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from markitdown_gui.engine import bootstrap  # noqa: E402
-from markitdown_gui.engine.converter import (  # noqa: E402
+from markitdown_gui.engine import bootstrap
+from markitdown_gui.engine.converter import (
     IMAGE_EXTENSIONS,
     Converter,
     OcrOptions,
     write_output,
 )
-from markitdown_gui.engine.errors import ConversionError  # noqa: E402
+from markitdown_gui.engine.errors import ConversionError
 
 KNOWN_EXTENSIONS = {
-    ".pdf", ".docx", ".pptx", ".xlsx", ".xls", ".msg", ".epub",
-    ".html", ".htm", ".xml", ".rss", ".ipynb", ".csv", ".json",
-    ".txt", ".md", ".zip",
+    ".pdf",
+    ".docx",
+    ".pptx",
+    ".xlsx",
+    ".xls",
+    ".msg",
+    ".epub",
+    ".html",
+    ".htm",
+    ".xml",
+    ".rss",
+    ".ipynb",
+    ".csv",
+    ".json",
+    ".txt",
+    ".md",
+    ".zip",
 } | IMAGE_EXTENSIONS
 
 
@@ -51,8 +65,7 @@ def collect(target: Path) -> list[Path]:
     if target.is_file():
         return [target]
     return sorted(
-        p for p in target.rglob("*")
-        if p.is_file() and p.suffix.lower() in KNOWN_EXTENSIONS
+        p for p in target.rglob("*") if p.is_file() and p.suffix.lower() in KNOWN_EXTENSIONS
     )
 
 
@@ -87,9 +100,11 @@ def main() -> int:
         return 1
 
     print(f"Engine check — {len(files)} file(s)")
-    print(f"OCR: {'off' if args.no_ocr else options.mode} | "
-          f"tables: {'off' if args.no_tables else 'on'} | "
-          f"marking: {'off' if args.no_mark else 'on'}")
+    print(
+        f"OCR: {'off' if args.no_ocr else options.mode} | "
+        f"tables: {'off' if args.no_tables else 'on'} | "
+        f"marking: {'off' if args.no_mark else 'on'}"
+    )
     print("-" * 72)
 
     converter = Converter(ocr=options)

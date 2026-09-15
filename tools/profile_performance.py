@@ -17,14 +17,14 @@ import sys
 import time
 import tracemalloc
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from markitdown_gui.engine import bootstrap  # noqa: E402
-from markitdown_gui.engine.converter import Converter, OcrOptions  # noqa: E402
+from markitdown_gui.engine import bootstrap
+from markitdown_gui.engine.converter import Converter, OcrOptions
 
 
 @dataclass
@@ -48,10 +48,12 @@ def make_text_pdf(path: Path, pages: int) -> Path:
         pdf.cell(0, 10, f"Section {index + 1}", new_x="LMARGIN", new_y="NEXT")
         for _ in range(10):
             pdf.multi_cell(
-                0, 6,
+                0,
+                6,
                 "Operational figures for the period are reconciled against the consolidated "
                 "ledger and reviewed by the regional finance team before publication.",
-                new_x="LMARGIN", new_y="NEXT",
+                new_x="LMARGIN",
+                new_y="NEXT",
             )
     pdf.output(str(path))
     return path
@@ -65,8 +67,10 @@ def make_scanned_pdf(path: Path, pages: int) -> Path:
     page_image = np.full((1100, 850, 3), 255, dtype=np.uint8)
     y = 120
     for line in (
-        "SCANNED PAGE", "This page has no text layer.",
-        "Invoice number INV-2026-0847", "Amount due 4250.00 GBP",
+        "SCANNED PAGE",
+        "This page has no text layer.",
+        "Invoice number INV-2026-0847",
+        "Amount due 4250.00 GBP",
         "Prepared by the regional finance team.",
     ):
         cv2.putText(page_image, line, (60, y), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (10, 10, 10), 2)
@@ -107,13 +111,17 @@ def measure(workload: str, detail: str, path: Path, options: OcrOptions) -> Meas
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--pages", type=int, default=300,
-                        help="page count for the large text-layer PDF")
-    parser.add_argument("--scanned-pages", type=int, default=15,
-                        help="page count for the scanned (OCR) PDF")
-    parser.add_argument("--output", type=Path,
-                        default=Path(__file__).resolve().parent.parent
-                        / "compliance" / "PERFORMANCE_REPORT.md")
+    parser.add_argument(
+        "--pages", type=int, default=300, help="page count for the large text-layer PDF"
+    )
+    parser.add_argument(
+        "--scanned-pages", type=int, default=15, help="page count for the scanned (OCR) PDF"
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=Path(__file__).resolve().parent.parent / "compliance" / "PERFORMANCE_REPORT.md",
+    )
     args = parser.parse_args()
 
     bootstrap(diagnostics=False)
@@ -127,32 +135,48 @@ def main() -> int:
         size_mb = text_pdf.stat().st_size / 1e6
 
         print("  measuring: no OCR")
-        results.append(measure(
-            f"Text-layer PDF, {args.pages} pages", f"{size_mb:.1f} MB, OCR off",
-            text_pdf, OcrOptions(enabled=False),
-        ))
+        results.append(
+            measure(
+                f"Text-layer PDF, {args.pages} pages",
+                f"{size_mb:.1f} MB, OCR off",
+                text_pdf,
+                OcrOptions(enabled=False),
+            )
+        )
 
         print("  measuring: OCR auto")
-        results.append(measure(
-            f"Text-layer PDF, {args.pages} pages", f"{size_mb:.1f} MB, OCR auto",
-            text_pdf, OcrOptions(enabled=True, mode="auto"),
-        ))
+        results.append(
+            measure(
+                f"Text-layer PDF, {args.pages} pages",
+                f"{size_mb:.1f} MB, OCR auto",
+                text_pdf,
+                OcrOptions(enabled=True, mode="auto"),
+            )
+        )
 
         print(f"Generating a {args.scanned_pages}-page scanned PDF...")
         scanned = make_scanned_pdf(root / "scanned.pdf", args.scanned_pages)
         scanned_mb = scanned.stat().st_size / 1e6
 
         print("  measuring: OCR auto (full-page OCR)")
-        results.append(measure(
-            f"Scanned PDF, {args.scanned_pages} pages", f"{scanned_mb:.1f} MB, OCR auto",
-            scanned, OcrOptions(enabled=True, mode="auto"),
-        ))
+        results.append(
+            measure(
+                f"Scanned PDF, {args.scanned_pages} pages",
+                f"{scanned_mb:.1f} MB, OCR auto",
+                scanned,
+                OcrOptions(enabled=True, mode="auto"),
+            )
+        )
 
         print("  measuring: OCR force")
-        results.append(measure(
-            f"Scanned PDF, {args.scanned_pages} pages", f"{scanned_mb:.1f} MB, OCR force",
-            scanned, OcrOptions(enabled=True, mode="force"),
-        ))
+        results.append(
+            measure(
+                f"Scanned PDF, {args.scanned_pages} pages",
+                f"{scanned_mb:.1f} MB, OCR force",
+                scanned,
+                OcrOptions(enabled=True, mode="force"),
+            )
+        )
 
         print("Generating a 50-sheet workbook...")
         from openpyxl import Workbook
@@ -167,11 +191,14 @@ def main() -> int:
                 ws.append([f"Item {row}", row * index, "North"])
         wb.save(str(workbook))
         print("  measuring")
-        results.append(measure(
-            "Workbook, 50 sheets x 200 rows",
-            f"{workbook.stat().st_size / 1e6:.1f} MB, OCR off",
-            workbook, OcrOptions(enabled=False),
-        ))
+        results.append(
+            measure(
+                "Workbook, 50 sheets x 200 rows",
+                f"{workbook.stat().st_size / 1e6:.1f} MB, OCR off",
+                workbook,
+                OcrOptions(enabled=False),
+            )
+        )
 
     # --- report -------------------------------------------------------------------------
     ocr_pages = [m for m in results if "scanned" in m.workload.lower()]
@@ -180,7 +207,7 @@ def main() -> int:
     lines = [
         "# Performance Report",
         "",
-        f"**Generated:** {datetime.now(timezone.utc).strftime('%d %B %Y')} · "
+        f"**Generated:** {datetime.now(UTC).strftime('%d %B %Y')} · "
         f"**Python:** {platform.python_version()} · **CPU:** {platform.processor() or 'x86-64'}",
         "",
         "Measured on a single machine with fixtures generated by "
@@ -239,7 +266,7 @@ def main() -> int:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text("\n".join(lines), encoding="utf-8")
 
-    print("\n" + "\n".join(lines[6:6 + len(results) + 2]))
+    print("\n" + "\n".join(lines[6 : 6 + len(results) + 2]))
     print(f"\nReport written to {args.output}")
     return 0
 

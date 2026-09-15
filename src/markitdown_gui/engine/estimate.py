@@ -26,9 +26,25 @@ _log = get_logger(__name__)
 #: Everything the engine can convert (specification §2.1).
 SUPPORTED_EXTENSIONS: frozenset[str] = frozenset(
     {
-        ".pdf", ".docx", ".pptx", ".xlsx", ".xls", ".msg", ".epub",
-        ".html", ".htm", ".xml", ".rss", ".ipynb", ".csv", ".tsv",
-        ".json", ".txt", ".md", ".markdown", ".zip",
+        ".pdf",
+        ".docx",
+        ".pptx",
+        ".xlsx",
+        ".xls",
+        ".msg",
+        ".epub",
+        ".html",
+        ".htm",
+        ".xml",
+        ".rss",
+        ".ipynb",
+        ".csv",
+        ".tsv",
+        ".json",
+        ".txt",
+        ".md",
+        ".markdown",
+        ".zip",
     }
     | IMAGE_EXTENSIONS
 )
@@ -37,16 +53,16 @@ SUPPORTED_EXTENSIONS: frozenset[str] = frozenset(
 # Calibrated from measured runs on the Phase 2 test corpus (4 August 2026, CPU only). These are
 # deliberately conservative: over-promising speed is worse than under-promising.
 
-STARTUP_SECONDS = 0.6          # one-off OCR model load per session
-PDF_ANALYSIS_PER_PAGE = 0.05   # text-layer coverage analysis
-PDF_TEXT_PER_PAGE = 0.05       # text-layer extraction
-OCR_PER_PAGE = 1.20            # full-page OCR at 300 dpi
-OCR_PER_FIGURE = 0.70          # OCR of one embedded image or page region
+STARTUP_SECONDS = 0.6  # one-off OCR model load per session
+PDF_ANALYSIS_PER_PAGE = 0.05  # text-layer coverage analysis
+PDF_TEXT_PER_PAGE = 0.05  # text-layer extraction
+OCR_PER_PAGE = 1.20  # full-page OCR at 300 dpi
+OCR_PER_FIGURE = 0.70  # OCR of one embedded image or page region
 TABLE_EXTRA_PER_FIGURE = 0.45  # additional cost when table recognition runs
-CONTAINER_BASE = 0.15          # DOCX/PPTX/XLSX parse
-PLAIN_BASE = 0.02              # CSV/JSON/TXT/HTML
-EXPORT_PER_IMAGE = 0.06        # encode and write one exported figure
-EXPORT_PER_PAGE_IMAGE = 0.20   # encode and write a full-page image (much larger)
+CONTAINER_BASE = 0.15  # DOCX/PPTX/XLSX parse
+PLAIN_BASE = 0.02  # CSV/JSON/TXT/HTML
+EXPORT_PER_IMAGE = 0.06  # encode and write one exported figure
+EXPORT_PER_PAGE_IMAGE = 0.20  # encode and write a full-page image (much larger)
 
 #: Pages sampled per PDF when predicting how much of it needs OCR.
 PDF_SAMPLE_PAGES = 5
@@ -132,7 +148,7 @@ class Estimate:
     ocr_pages: int = 0
     figures: int = 0
 
-    def __add__(self, other: "Estimate") -> "Estimate":
+    def __add__(self, other: Estimate) -> Estimate:
         return Estimate(
             seconds=self.seconds + other.seconds,
             pages=self.pages + other.pages,

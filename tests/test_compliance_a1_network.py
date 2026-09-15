@@ -19,7 +19,6 @@ import pytest
 from markitdown_gui.engine import egress_guard, registry
 from markitdown_gui.engine.errors import NetworkAccessBlocked
 
-
 # --- control 1: registry pruning -------------------------------------------------------------
 
 
@@ -49,10 +48,7 @@ def test_upstream_has_not_added_an_unreviewed_converter():
     import markitdown.converters as upstream
 
     known = set(registry.ALLOWED_CONVERTERS) | set(registry.EXCLUDED_CONVERTERS)
-    available = {
-        name for name in getattr(upstream, "__all__", [])
-        if name.endswith("Converter")
-    }
+    available = {name for name in getattr(upstream, "__all__", []) if name.endswith("Converter")}
     unreviewed = available - known
     assert not unreviewed, (
         f"Upstream MarkItDown provides converter(s) not yet assessed: {sorted(unreviewed)}. "
@@ -119,7 +115,8 @@ def test_urllib_is_blocked():
 
 def test_loopback_is_permitted():
     """Loopback stays available by design: socketpair() is built on it on Windows, and a
-    loopback connection cannot carry data off the machine."""
+    loopback connection cannot carry data off the machine.
+    """
     a, b = socket.socketpair()
     a.close()
     b.close()
@@ -148,7 +145,8 @@ def test_table_model_is_present_locally():
 
 def test_ocr_engine_constructs_without_network():
     """The guard is active throughout the suite, so a successful construction here proves the
-    engine needs no network access."""
+    engine needs no network access.
+    """
     from markitdown_gui.engine.ocr.engine import OcrEngine
 
     OcrEngine()

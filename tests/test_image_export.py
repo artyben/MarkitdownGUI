@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import re
 import zipfile
-from pathlib import Path
 from urllib.parse import unquote
 
 import numpy as np
@@ -58,9 +57,7 @@ def test_sidecar_name_is_derived_from_the_document():
     assert sidecar_name("Quarterly Report") == "Quarterly Report_images"
 
 
-@pytest.mark.parametrize(
-    "stem", ["../../evil", "..\\..\\evil", "a/b/c", "a:b", "....", "con*"]
-)
+@pytest.mark.parametrize("stem", ["../../evil", "..\\..\\evil", "a/b/c", "a:b", "....", "con*"])
 def test_sidecar_name_cannot_escape_the_output_folder(tmp_path, stem):
     """Document names reach this function from the filesystem and must not steer the path."""
     name = sidecar_name(stem)
@@ -113,9 +110,7 @@ def test_original_bytes_and_format_are_preserved(tmp_path):
 
     rng = np.random.default_rng(3)
     buffer = io.BytesIO()
-    Image.fromarray(rng.integers(0, 255, (200, 200, 3), dtype=np.uint8)).save(
-        buffer, format="JPEG"
-    )
+    Image.fromarray(rng.integers(0, 255, (200, 200, 3), dtype=np.uint8)).save(buffer, format="JPEG")
     payload = buffer.getvalue()
 
     exporter = ImageExporter(tmp_path, "doc", EXPORT)
@@ -133,9 +128,7 @@ def test_extension_follows_the_bytes_not_the_declared_type(tmp_path):
 
     buffer = io.BytesIO()
     rng = np.random.default_rng(4)
-    Image.fromarray(rng.integers(0, 255, (200, 200, 3), dtype=np.uint8)).save(
-        buffer, format="PNG"
-    )
+    Image.fromarray(rng.integers(0, 255, (200, 200, 3), dtype=np.uint8)).save(buffer, format="PNG")
     exporter = ImageExporter(tmp_path, "doc", EXPORT)
     exported = exporter.export_bytes(buffer.getvalue(), mime="image/jpeg", index=1)
     assert exported.path.suffix == ".png"
@@ -159,9 +152,7 @@ def test_pptx_embedded_image_is_exported_and_referenced(corpus, tmp_path):
 def test_reference_resolves_relative_to_the_markdown(corpus, tmp_path):
     """The .md and its images must work as a pair wherever they are moved."""
     source = corpus / "deck.pptx"
-    result = Converter(ocr=WITH_OCR, images=EXPORT).convert_file(
-        source, output_dir=tmp_path
-    )
+    result = Converter(ocr=WITH_OCR, images=EXPORT).convert_file(source, output_dir=tmp_path)
     written = write_output(result.markdown, source, tmp_path)
 
     for target in references(result.markdown):
@@ -310,8 +301,9 @@ def test_exported_image_paths_are_never_logged(corpus, tmp_path):
         for handler in logging.getLogger().handlers:
             handler.flush()
 
-        text = "\n".join(p.read_text(encoding="utf-8", errors="replace")
-                         for p in log_dir.glob("*.log*"))
+        text = "\n".join(
+            p.read_text(encoding="utf-8", errors="replace") for p in log_dir.glob("*.log*")
+        )
         assert "CANARY" in text
         assert "deck.pptx" not in text
         if result.images_folder:

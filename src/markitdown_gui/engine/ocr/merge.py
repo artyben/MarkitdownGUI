@@ -158,7 +158,7 @@ def replace_ranges(markdown: str, replacements: dict[tuple[int, int], str]) -> s
     Used to swap a base64 image reference for one pointing at an exported file. Working
     backwards keeps the earlier offsets valid as the string changes length.
     """
-    for (start, end) in sorted(replacements, key=lambda span: span[0], reverse=True):
+    for start, end in sorted(replacements, key=lambda span: span[0], reverse=True):
         markdown = markdown[:start] + replacements[(start, end)] + markdown[end:]
     return markdown
 

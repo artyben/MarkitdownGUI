@@ -113,7 +113,7 @@ def build_markitdown() -> MarkItDown:
 def registered_converter_names(md: MarkItDown) -> list[str]:
     """Names of the converters actually registered on *md*. Used by the compliance tests."""
     names = []
-    for registration in md._converters:  # noqa: SLF001 - inspection for verification
+    for registration in md._converters:
         converter = getattr(registration, "converter", registration)
         names.append(type(converter).__name__)
     return names

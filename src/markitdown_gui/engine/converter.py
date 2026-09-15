@@ -15,13 +15,13 @@ boundaries, which whole-document extraction does not provide.
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Literal
 
 from . import coverage as coverage_mod
 from .coverage import Coverage
-from .images import ImageExporter, ImageOptions
 from .errors import (
     CancelledError,
     ConversionError,
@@ -33,6 +33,7 @@ from .errors import (
     PasswordProtectedError,
     UnsupportedFormatError,
 )
+from .images import ImageExporter, ImageOptions
 from .ocr import merge as merge_mod
 from .ocr import raster
 from .registry import build_markitdown
@@ -177,9 +178,7 @@ class Converter:
 
         suffix = path.suffix.lower()
         if suffix in UNSUPPORTED_EXTENSIONS:
-            raise UnsupportedFormatError(
-                filename=path.name, detail=UNSUPPORTED_EXTENSIONS[suffix]
-            )
+            raise UnsupportedFormatError(filename=path.name, detail=UNSUPPORTED_EXTENSIONS[suffix])
 
         report("Reading", 0, 0)
         cancellation.check()
@@ -263,10 +262,14 @@ class Converter:
                 if exporter is not None and self.images.export_diagrams:
                     regions += analysis.diagram_boxes
                 # The page is rendered once and reused by every consumer on it.
-                needs_render = needs_full_page_ocr or bool(regions) or (
-                    exporter is not None
-                    and self.images.export_pages
-                    and analysis.coverage is Coverage.NONE
+                needs_render = (
+                    needs_full_page_ocr
+                    or bool(regions)
+                    or (
+                        exporter is not None
+                        and self.images.export_pages
+                        and analysis.coverage is Coverage.NONE
+                    )
                 )
                 image = raster.render_page(doc, index) if needs_render else None
 
@@ -308,9 +311,7 @@ class Converter:
                         if region.size == 0:
                             continue
                         is_diagram = position >= diagram_start
-                        figure_index = (
-                            position - diagram_start + 1 if is_diagram else position + 1
-                        )
+                        figure_index = position - diagram_start + 1 if is_diagram else position + 1
                         piece: list[str] = []
 
                         if exporter is not None:
@@ -329,8 +330,12 @@ class Converter:
                             lines = engine.recognise(region)
                             if lines:
                                 block = self._region_block(
-                                    region, lines, tables,
-                                    analysis.page_number, figure_index, result,
+                                    region,
+                                    lines,
+                                    tables,
+                                    analysis.page_number,
+                                    figure_index,
+                                    result,
                                 )
                                 if block:
                                     piece.append(block)
@@ -429,9 +434,7 @@ class Converter:
         report("Converting", 0, 0)
         # Data URIs are the only way to reach embedded image bytes, so request them whenever
         # anything downstream needs them: OCR, export, or keeping them inline.
-        wants_payloads = (
-            self.ocr.enabled or self.images.export or self.images.inline
-        )
+        wants_payloads = self.ocr.enabled or self.images.export or self.images.inline
         markdown = self._markitdown_text(path, keep_data_uris=wants_payloads)
         cancellation.check()
 
@@ -480,9 +483,7 @@ class Converter:
 
                 if after:
                     result.used_ocr = True
-                    result.notes.append(
-                        f"OCR applied to {result.figures_ocred} embedded image(s)"
-                    )
+                    result.notes.append(f"OCR applied to {result.figures_ocred} embedded image(s)")
                 # Order matters: replacing spans shifts later offsets, so insert the OCR blocks
                 # first (right-to-left) and swap the references afterwards (also right-to-left).
                 markdown = merge_mod.inject_after_images(markdown, after)
@@ -513,10 +514,7 @@ class Converter:
         """
         try:
             return (
-                self._md.convert_local(
-                    str(path), keep_data_uris=keep_data_uris
-                ).text_content
-                or ""
+                self._md.convert_local(str(path), keep_data_uris=keep_data_uris).text_content or ""
             )
         except ConversionError:
             raise

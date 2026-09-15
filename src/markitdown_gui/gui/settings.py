@@ -35,14 +35,14 @@ def settings_path() -> Path:
 class Settings:
     # Conversion options
     ocr_enabled: bool = True
-    ocr_mode: str = "auto"          # "auto" | "force"
+    ocr_mode: str = "auto"  # "auto" | "force"
     ocr_mark: bool = True
     ocr_tables: bool = True
     # Image handling: "placeholder" | "inline" | "export"
     image_mode: str = "placeholder"
     export_pages: bool = False
     export_diagrams: bool = False
-    collision: str = "rename"       # "rename" | "overwrite" | "skip"
+    collision: str = "rename"  # "rename" | "overwrite" | "skip"
     recursive: bool = True
 
     # Interface
@@ -54,7 +54,7 @@ class Settings:
     diagnostics: bool = False
 
     @classmethod
-    def load(cls) -> "Settings":
+    def load(cls) -> Settings:
         path = settings_path()
         if not path.is_file():
             return cls()
@@ -71,9 +71,7 @@ class Settings:
     def save(self) -> None:
         try:
             settings_dir().mkdir(parents=True, exist_ok=True)
-            settings_path().write_text(
-                json.dumps(asdict(self), indent=2), encoding="utf-8"
-            )
+            settings_path().write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
         except Exception:
             # Never let a settings write failure interrupt the user's work.
             _log.warning("Settings could not be saved")

@@ -32,7 +32,8 @@ MIN_CELL_FILL_RATIO = 0.6
 
 class TableRecogniser:
     """Wrapper around RapidTable. Degrades gracefully: if the model is unavailable, table
-    recognition is skipped and the caller falls back to plain OCR text."""
+    recognition is skipped and the caller falls back to plain OCR text.
+    """
 
     #: Bundled SLANet+ model filename (see ``tools/fetch_models.py``).
     MODEL_FILE = "slanet-plus.onnx"
@@ -45,9 +46,7 @@ class TableRecogniser:
         model_path = model_dir() / self.MODEL_FILE
         if not model_path.is_file():
             # Do NOT fall back to the default, which would attempt a download.
-            raise FileNotFoundError(
-                f"Bundled table model missing: {self.MODEL_FILE}"
-            )
+            raise FileNotFoundError(f"Bundled table model missing: {self.MODEL_FILE}")
 
         # RapidTable 3.0.2 ignores externally supplied ``ocr_results`` — it returns cell
         # geometry but an empty HTML prediction — so it must run its own OCR pass. Its internal
@@ -57,9 +56,7 @@ class TableRecogniser:
         # this is not measurable in practice.
         from .engine import MODEL_FILES
 
-        ocr_params = {
-            param: str(model_dir() / filename) for param, filename in MODEL_FILES.items()
-        }
+        ocr_params = {param: str(model_dir() / filename) for param, filename in MODEL_FILES.items()}
         ocr_params["Global.log_level"] = "error"
 
         self._table = RapidTable(
@@ -115,7 +112,9 @@ def html_table_to_markdown(html: str) -> str | None:
     for row_html in re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.DOTALL | re.IGNORECASE):
         cells = [
             _TAG.sub("", cell).replace("\n", " ").strip()
-            for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row_html, re.DOTALL | re.IGNORECASE)
+            for cell in re.findall(
+                r"<t[dh][^>]*>(.*?)</t[dh]>", row_html, re.DOTALL | re.IGNORECASE
+            )
         ]
         if cells:
             rows.append(cells)

@@ -10,9 +10,9 @@ from .tables import TableRecogniser, shared_recogniser
 __all__ = [
     "OcrEngine",
     "OcrLine",
+    "TableRecogniser",
     "lines_to_text",
     "shared_engine",
-    "verify_models",
-    "TableRecogniser",
     "shared_recogniser",
+    "verify_models",
 ]

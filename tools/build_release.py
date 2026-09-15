@@ -24,7 +24,7 @@ import os
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -64,14 +64,20 @@ def sha256(path: Path) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--version", default="0.1.0")
-    parser.add_argument("--skip-tests", action="store_true",
-                        help="NOT for release builds; development convenience only")
-    parser.add_argument("--skip-quality", action="store_true",
-                        help="NOT for release builds; skips lint, format and type gates")
+    parser.add_argument(
+        "--skip-tests",
+        action="store_true",
+        help="NOT for release builds; development convenience only",
+    )
+    parser.add_argument(
+        "--skip-quality",
+        action="store_true",
+        help="NOT for release builds; skips lint, format and type gates",
+    )
     args = parser.parse_args()
 
     python = sys.executable
-    started = datetime.now(timezone.utc)
+    started = datetime.now(UTC)
     print(f"MarkItDown GUI release build {args.version}")
     print(f"Started {started.isoformat()}")
 
@@ -99,10 +105,20 @@ def main() -> int:
     for stale in (DIST / "MarkItDownGUI", WORK):
         if stale.exists():
             shutil.rmtree(stale, ignore_errors=True)
-    run("PyInstaller build", [
-        python, "-m", "PyInstaller", "packaging/markitdown_gui.spec", "--noconfirm",
-        "--distpath", str(DIST), "--workpath", str(WORK),
-    ])
+    run(
+        "PyInstaller build",
+        [
+            python,
+            "-m",
+            "PyInstaller",
+            "packaging/markitdown_gui.spec",
+            "--noconfirm",
+            "--distpath",
+            str(DIST),
+            "--workpath",
+            str(WORK),
+        ],
+    )
 
     # 5 - verify the artefact we just built, not the source tree
     app = DIST / "MarkItDownGUI" / "MarkItDownGUI.exe"
@@ -121,12 +137,17 @@ def main() -> int:
     if iscc is None:
         raise SystemExit("BUILD FAILED: Inno Setup (ISCC.exe) not found")
     RELEASE.mkdir(parents=True, exist_ok=True)
-    run("Inno Setup installer", [
-        str(iscc), "installer.iss",
-        f"/DAppVersion={args.version}",
-        f"/DSourceDir={DIST / 'MarkItDownGUI'}",
-        f"/DOutputDir={RELEASE}",
-    ], cwd=PROJECT_ROOT / "packaging")
+    run(
+        "Inno Setup installer",
+        [
+            str(iscc),
+            "installer.iss",
+            f"/DAppVersion={args.version}",
+            f"/DSourceDir={DIST / 'MarkItDownGUI'}",
+            f"/DOutputDir={RELEASE}",
+        ],
+        cwd=PROJECT_ROOT / "packaging",
+    )
 
     # 7 - provenance
     installer = RELEASE / f"MarkItDownGUI-{args.version}-Setup.exe"
@@ -137,7 +158,7 @@ def main() -> int:
     installed_size = sum(
         f.stat().st_size for f in (DIST / "MarkItDownGUI").rglob("*") if f.is_file()
     )
-    finished = datetime.now(timezone.utc)
+    finished = datetime.now(UTC)
 
     lines = [
         "# Build Report",
@@ -149,7 +170,7 @@ def main() -> int:
         f"- **Quality gates:** "
         f"{'SKIPPED - NOT RELEASABLE' if args.skip_quality else 'ruff, ruff format, mypy --strict: passed'}",
         f"- **Tests:** {'SKIPPED - NOT RELEASABLE' if args.skip_tests else 'passed (build gate)'}",
-        f"- **Frozen self-check:** passed",
+        "- **Frozen self-check:** passed",
         "",
         "## Artefact",
         "",

@@ -12,7 +12,6 @@ from markitdown_gui.engine.errors import (
     UnsupportedFormatError,
 )
 
-
 # --- formats that need no OCR --------------------------------------------------------------
 
 

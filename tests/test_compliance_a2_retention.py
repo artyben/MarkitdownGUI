@@ -36,11 +36,10 @@ def test_run_space_is_removed_on_success():
 
 def test_run_space_is_removed_on_exception():
     """Teardown must survive the error path, which is where leaks usually happen."""
-    with pytest.raises(ValueError):
-        with tempspace.run_space() as space:
-            (space / "scratch.bin").write_bytes(b"data")
-            held = space
-            raise ValueError("boom")
+    with pytest.raises(ValueError), tempspace.run_space() as space:
+        (space / "scratch.bin").write_bytes(b"data")
+        held = space
+        raise ValueError("boom")
     assert not held.exists()
     assert tempspace.live_count() == 0
 

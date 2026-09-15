@@ -17,7 +17,7 @@ from pathlib import Path
 # exist. Set before those libraries are imported anywhere.
 os.environ.setdefault("TQDM_DISABLE", "1")
 
-from . import egress_guard, tempspace  # noqa: E402
+from . import egress_guard, tempspace
 from .errors import (
     CancelledError,
     ConversionError,
@@ -33,17 +33,17 @@ from .errors import (
 from .safelog import configure_logging
 
 __all__ = [
-    "bootstrap",
+    "CancelledError",
     "ConversionError",
-    "UnsupportedFormatError",
-    "PasswordProtectedError",
     "CorruptFileError",
     "EmptyDocumentError",
-    "NoTextLayerError",
     "FileTooLargeError",
-    "OutputWriteError",
-    "CancelledError",
     "NetworkAccessBlocked",
+    "NoTextLayerError",
+    "OutputWriteError",
+    "PasswordProtectedError",
+    "UnsupportedFormatError",
+    "bootstrap",
 ]
 
 

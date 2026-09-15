@@ -24,9 +24,9 @@ _log = get_logger(__name__)
 
 #: Model filenames, keyed by the RapidOCR config parameter that must point at them.
 MODEL_FILES: dict[str, str] = {
-    "Det.model_path": "PP-OCRv6_det_small.onnx",   # text detection
+    "Det.model_path": "PP-OCRv6_det_small.onnx",  # text detection
     "Cls.model_path": "ch_ppocr_mobile_v2.0_cls_mobile.onnx",  # orientation
-    "Rec.model_path": "PP-OCRv6_rec_small.onnx",   # text recognition
+    "Rec.model_path": "PP-OCRv6_rec_small.onnx",  # text recognition
 }
 
 

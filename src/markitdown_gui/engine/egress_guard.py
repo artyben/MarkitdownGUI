@@ -126,12 +126,12 @@ def install() -> None:
     if _installed:
         return
 
-    socket.socket.connect = _guarded_connect          # type: ignore[method-assign]
-    socket.socket.connect_ex = _guarded_connect_ex    # type: ignore[method-assign]
-    socket.socket.sendto = _guarded_sendto            # type: ignore[method-assign]
+    socket.socket.connect = _guarded_connect  # type: ignore[method-assign]
+    socket.socket.connect_ex = _guarded_connect_ex  # type: ignore[method-assign]
+    socket.socket.sendto = _guarded_sendto  # type: ignore[method-assign]
     socket.create_connection = _guarded_create_connection  # type: ignore[assignment]
-    socket.getaddrinfo = _guarded_getaddrinfo         # type: ignore[assignment]
-    socket.gethostbyname = _guarded_gethostbyname     # type: ignore[assignment]
+    socket.getaddrinfo = _guarded_getaddrinfo  # type: ignore[assignment]
+    socket.gethostbyname = _guarded_gethostbyname  # type: ignore[assignment]
 
     _installed = True
 

@@ -77,8 +77,11 @@ def collect_table_model() -> Path:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--verify", action="store_true",
-                        help="check bundled models against the manifest without downloading")
+    parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="check bundled models against the manifest without downloading",
+    )
     args = parser.parse_args()
 
     if args.verify:

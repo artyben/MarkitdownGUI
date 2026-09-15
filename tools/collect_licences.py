@@ -67,7 +67,12 @@ def main() -> int:
         written = None
         for file in dist.files or []:
             if looks_like_licence(Path(file.name).name) and Path(file.name).suffix in (
-                "", ".txt", ".md", ".rst", ".APACHE", ".BSD"
+                "",
+                ".txt",
+                ".md",
+                ".rst",
+                ".APACHE",
+                ".BSD",
             ):
                 try:
                     source = Path(dist.locate_file(file))

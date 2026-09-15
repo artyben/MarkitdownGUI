@@ -179,9 +179,7 @@ def configure_logging(
     )
     # Note: no %(pathname)s / %(filename)s / %(module)s-with-path fields. Level and logger
     # name only, so the format string itself cannot leak a path.
-    handler.setFormatter(
-        RedactingFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-    )
+    handler.setFormatter(RedactingFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     handler.addFilter(RedactingFilter())
 
     # Attached to the ROOT logger so that third-party libraries (RapidOCR, pdfminer, urllib3)

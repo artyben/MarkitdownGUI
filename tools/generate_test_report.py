@@ -12,7 +12,7 @@ import platform
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -87,8 +87,11 @@ def main() -> int:
         # -o addopts= clears the "-q" in pytest.ini, which would otherwise cancel out "-v"
         # and suppress the per-test PASSED lines this report counts.
         [sys.executable, "-m", "pytest", "-o", "addopts=", "-v", "--tb=short"],
-        cwd=str(PROJECT_ROOT), capture_output=True, text=True,
-        encoding="utf-8", errors="replace",
+        cwd=str(PROJECT_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     output = completed.stdout + completed.stderr
 
@@ -124,8 +127,7 @@ def main() -> int:
     lines = [
         "# Test Report",
         "",
-        f"**Product:** MarkItDown GUI 0.1.0 · **Date:** "
-        f"{datetime.now(timezone.utc).strftime('%d %B %Y')}",
+        f"**Product:** MarkItDown GUI 0.1.0 · **Date:** {datetime.now(UTC).strftime('%d %B %Y')}",
         f"**Platform:** Windows · Python {platform.python_version()}",
         "",
         f"## Result: {verdict}",

@@ -41,10 +41,12 @@ def large_pdf(stress_dir):
         pdf.cell(0, 10, f"Section {page + 1}", new_x="LMARGIN", new_y="NEXT")
         for _ in range(8):
             pdf.multi_cell(
-                0, 6,
+                0,
+                6,
                 "Operational figures for the period are reconciled against the ledger and "
                 "reviewed by the regional finance team before publication.",
-                new_x="LMARGIN", new_y="NEXT",
+                new_x="LMARGIN",
+                new_y="NEXT",
             )
     pdf.output(str(path))
     return path

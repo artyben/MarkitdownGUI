@@ -10,7 +10,6 @@ from markitdown_gui.engine.ocr import merge
 from markitdown_gui.engine.ocr.engine import OcrLine, lines_to_text
 from markitdown_gui.engine.ocr.tables import html_table_to_markdown
 
-
 # --- scanning ---------------------------------------------------------------------------------
 
 
@@ -73,7 +72,8 @@ def test_scanned_pdf_is_predicted_to_need_ocr(corpus):
 
 def test_scanned_page_is_not_double_counted_as_a_figure(corpus):
     """A scanned page is one big image; charging for full-page OCR *and* a figure would
-    roughly double the predicted time."""
+    roughly double the predicted time.
+    """
     estimate = E.estimate_file(corpus / "scanned.pdf", OcrOptions(enabled=True))
     assert estimate.figures == 0
 

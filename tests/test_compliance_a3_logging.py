@@ -14,10 +14,10 @@ import logging
 from pathlib import Path
 
 import pytest
+from tests.conftest import SECRET_CONTENT, SECRET_STEM
 
 from markitdown_gui.engine import safelog
 from markitdown_gui.engine.converter import Converter
-from tests.conftest import SECRET_CONTENT, SECRET_STEM
 
 
 @pytest.fixture(autouse=True)
@@ -55,7 +55,15 @@ def test_path_like_text_is_redacted(text):
     result = safelog.redact(f"Processing {text} now")
     assert safelog.REDACTED in result
     # No recognisable fragment of the original may survive.
-    for fragment in ("Users", "testuser", "payroll", "contract", "invoice", "Private", "fileserver"):
+    for fragment in (
+        "Users",
+        "testuser",
+        "payroll",
+        "contract",
+        "invoice",
+        "Private",
+        "fileserver",
+    ):
         assert fragment not in result
 
 
@@ -81,8 +89,7 @@ def test_longest_match_wins():
 
 def _all_log_text(log_dir: Path) -> str:
     return "\n".join(
-        p.read_text(encoding="utf-8", errors="replace")
-        for p in log_dir.glob("*.log*")
+        p.read_text(encoding="utf-8", errors="replace") for p in log_dir.glob("*.log*")
     )
 
 

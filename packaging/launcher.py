@@ -53,8 +53,11 @@ def self_check(report_path: str | None) -> int:
         out.write("-- A1 control 1: converter registry --\n")
         md = registry.build_markitdown()
         names = set(registry.registered_converter_names(md))
-        check("Registry matches the approved allow-list",
-              names == set(registry.ALLOWED_CONVERTERS), f"{len(names)} converters registered")
+        check(
+            "Registry matches the approved allow-list",
+            names == set(registry.ALLOWED_CONVERTERS),
+            f"{len(names)} converters registered",
+        )
         for excluded in sorted(registry.EXCLUDED_CONVERTERS):
             check(f"Not registered: {excluded}", excluded not in names)
 
@@ -90,10 +93,14 @@ def self_check(report_path: str | None) -> int:
         check("Guard installed", egress_guard.is_installed())
         for label, call in [
             ("DNS resolution blocked", lambda: socket.getaddrinfo("example.com", 443)),
-            ("Outbound connection blocked",
-             lambda: socket.create_connection(("example.com", 443), timeout=2)),
-            ("Connection by raw IP blocked",
-             lambda: socket.socket().connect(("93.184.216.34", 80))),
+            (
+                "Outbound connection blocked",
+                lambda: socket.create_connection(("example.com", 443), timeout=2),
+            ),
+            (
+                "Connection by raw IP blocked",
+                lambda: socket.socket().connect(("93.184.216.34", 80)),
+            ),
         ]:
             try:
                 call()
@@ -134,16 +141,20 @@ def self_check(report_path: str | None) -> int:
         out.write("\n-- A3: logging --\n")
         import logging
 
-        check("Diagnostics off by default",
-              all(isinstance(h, logging.NullHandler) for h in logging.getLogger().handlers)
-              or not logging.getLogger().handlers)
+        check(
+            "Diagnostics off by default",
+            all(isinstance(h, logging.NullHandler) for h in logging.getLogger().handlers)
+            or not logging.getLogger().handlers,
+        )
 
     except Exception:
         failures += 1
         out.write("\nSELF-CHECK ABORTED:\n" + traceback.format_exc())
 
     out.write("\n" + "=" * 64 + "\n")
-    out.write("RESULT: " + ("ALL CHECKS PASSED\n" if failures == 0 else f"{failures} CHECK(S) FAILED\n"))
+    out.write(
+        "RESULT: " + ("ALL CHECKS PASSED\n" if failures == 0 else f"{failures} CHECK(S) FAILED\n")
+    )
 
     text = out.getvalue()
     if report_path:

@@ -14,8 +14,8 @@ States::
 from __future__ import annotations
 
 import tkinter as tk
+from collections.abc import Callable
 from enum import Enum, auto
-from typing import Callable
 
 
 class UiState(Enum):

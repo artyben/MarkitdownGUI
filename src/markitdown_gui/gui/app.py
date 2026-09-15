@@ -19,11 +19,12 @@ from enum import Enum
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from ..engine import bootstrap, estimate as estimate_mod
+from ..engine import bootstrap
+from ..engine import estimate as estimate_mod
 from ..engine.converter import Converter, OcrOptions, write_output
-from ..engine.images import ImageOptions
 from ..engine.errors import CancelledError, ConversionError
 from ..engine.estimate import ScanResult, format_duration
+from ..engine.images import ImageOptions
 from .settings import Settings
 from .state import StateMachine, UiState
 
@@ -94,7 +95,9 @@ class App(ttk.Frame):
         self.var_mode = tk.StringVar(value=s.ocr_mode)
         self.var_tables = tk.BooleanVar(value=s.ocr_tables)
         self.var_mark = tk.BooleanVar(value=s.ocr_mark)
-        self.var_image_mode = tk.StringVar(value=IMAGE_MODE_LABELS.get(s.image_mode, IMAGE_MODE_LABELS["placeholder"]))
+        self.var_image_mode = tk.StringVar(
+            value=IMAGE_MODE_LABELS.get(s.image_mode, IMAGE_MODE_LABELS["placeholder"])
+        )
         self.var_export_pages = tk.BooleanVar(value=s.export_pages)
         self.var_export_diagrams = tk.BooleanVar(value=s.export_diagrams)
         self.var_collision = tk.StringVar(value=s.collision)
@@ -106,9 +109,15 @@ class App(ttk.Frame):
         self.var_batch_status = tk.StringVar(value="")
 
         for var in (
-            self.var_ocr, self.var_mode, self.var_tables, self.var_mark,
-            self.var_image_mode, self.var_export_pages, self.var_export_diagrams,
-            self.var_collision, self.var_recursive,
+            self.var_ocr,
+            self.var_mode,
+            self.var_tables,
+            self.var_mark,
+            self.var_image_mode,
+            self.var_export_pages,
+            self.var_export_diagrams,
+            self.var_collision,
+            self.var_recursive,
         ):
             var.trace_add("write", lambda *_: self._on_option_changed())
 
@@ -140,9 +149,7 @@ class App(ttk.Frame):
         holder.rowconfigure(0, weight=1)
         holder.columnconfigure(0, weight=1)
 
-        self.tree = ttk.Treeview(
-            holder, columns=("status",), selectmode="extended", height=14
-        )
+        self.tree = ttk.Treeview(holder, columns=("status",), selectmode="extended", height=14)
         self.tree.heading("#0", text="File")
         self.tree.heading("status", text="Status")
         self.tree.column("#0", width=280, stretch=True)
@@ -182,8 +189,13 @@ class App(ttk.Frame):
         frame.columnconfigure(0, weight=1)
 
         self.preview = tk.Text(
-            frame, wrap="word", font=("Consolas", 10), undo=False,
-            background="#fcfcfc", relief="flat", borderwidth=1,
+            frame,
+            wrap="word",
+            font=("Consolas", 10),
+            undo=False,
+            background="#fcfcfc",
+            relief="flat",
+            borderwidth=1,
         )
         self.preview.grid(row=0, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(frame, orient="vertical", command=self.preview.yview)
@@ -214,20 +226,28 @@ class App(ttk.Frame):
         options.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(10, 0))
 
         self.chk_ocr = ttk.Checkbutton(
-            options, text="Enable OCR (for scanned documents and images)",
-            variable=self.var_ocr, command=self._sync_ocr_dependants,
+            options,
+            text="Enable OCR (for scanned documents and images)",
+            variable=self.var_ocr,
+            command=self._sync_ocr_dependants,
         )
         self.chk_ocr.grid(row=0, column=0, columnspan=4, sticky="w")
 
-        ttk.Label(options, text="Mode:").grid(row=1, column=0, sticky="w", padx=(20, 4), pady=(4, 0))
+        ttk.Label(options, text="Mode:").grid(
+            row=1, column=0, sticky="w", padx=(20, 4), pady=(4, 0)
+        )
         self.radio_auto = ttk.Radiobutton(
-            options, text="Auto — OCR only what has no text layer (recommended)",
-            variable=self.var_mode, value="auto",
+            options,
+            text="Auto — OCR only what has no text layer (recommended)",
+            variable=self.var_mode,
+            value="auto",
         )
         self.radio_auto.grid(row=1, column=1, columnspan=3, sticky="w", pady=(4, 0))
         self.radio_force = ttk.Radiobutton(
-            options, text="Force — OCR every page, ignoring the text layer",
-            variable=self.var_mode, value="force",
+            options,
+            text="Force — OCR every page, ignoring the text layer",
+            variable=self.var_mode,
+            value="force",
         )
         self.radio_force.grid(row=2, column=1, columnspan=3, sticky="w")
 
@@ -245,18 +265,25 @@ class App(ttk.Frame):
         )
         ttk.Label(options, text="Images:").grid(row=5, column=0, sticky="w")
         self.combo_images = ttk.Combobox(
-            options, textvariable=self.var_image_mode, state="readonly", width=42,
+            options,
+            textvariable=self.var_image_mode,
+            state="readonly",
+            width=42,
             values=tuple(IMAGE_MODE_LABELS.values()),
         )
         self.combo_images.grid(row=5, column=1, columnspan=3, sticky="w")
 
         self.chk_export_pages = ttk.Checkbutton(
-            options, text="Also export whole scanned pages as images",
+            options,
+            text="Also export whole scanned pages as images",
             variable=self.var_export_pages,
         )
-        self.chk_export_pages.grid(row=6, column=1, columnspan=3, sticky="w", padx=(20, 0), pady=(4, 0))
+        self.chk_export_pages.grid(
+            row=6, column=1, columnspan=3, sticky="w", padx=(20, 0), pady=(4, 0)
+        )
         self.chk_export_diagrams = ttk.Checkbutton(
-            options, text="Also detect and export vector diagrams (experimental)",
+            options,
+            text="Also detect and export vector diagrams (experimental)",
             variable=self.var_export_diagrams,
         )
         self.chk_export_diagrams.grid(row=7, column=1, columnspan=3, sticky="w", padx=(20, 0))
@@ -268,7 +295,10 @@ class App(ttk.Frame):
             row=9, column=0, columnspan=2, sticky="w"
         )
         self.combo_collision = ttk.Combobox(
-            options, textvariable=self.var_collision, state="readonly", width=14,
+            options,
+            textvariable=self.var_collision,
+            state="readonly",
+            width=14,
             values=("rename", "overwrite", "skip"),
         )
         self.combo_collision.grid(row=9, column=2, sticky="w")
@@ -319,10 +349,21 @@ class App(ttk.Frame):
 
     def _register_lockables(self) -> None:
         self.ui_state.register_lockable(
-            self.btn_convert, self.btn_add_files, self.btn_add_folder, self.btn_remove,
-            self.btn_clear, self.btn_output, self.chk_ocr, self.radio_auto, self.radio_force,
-            self.chk_tables, self.chk_mark, self.combo_images, self.chk_export_pages,
-            self.chk_export_diagrams, self.combo_collision,
+            self.btn_convert,
+            self.btn_add_files,
+            self.btn_add_folder,
+            self.btn_remove,
+            self.btn_clear,
+            self.btn_output,
+            self.chk_ocr,
+            self.radio_auto,
+            self.radio_force,
+            self.chk_tables,
+            self.chk_mark,
+            self.combo_images,
+            self.chk_export_pages,
+            self.chk_export_diagrams,
+            self.combo_collision,
             self.chk_recursive,
         )
         self.ui_state.register_cancel(self.btn_cancel)
@@ -332,7 +373,7 @@ class App(ttk.Frame):
     def _current_options(self) -> OcrOptions:
         return OcrOptions(
             enabled=self.var_ocr.get(),
-            mode=self.var_mode.get(),          # type: ignore[arg-type]
+            mode=self.var_mode.get(),  # type: ignore[arg-type]
             mark=self.var_mark.get(),
             tables=self.var_tables.get(),
         )
@@ -403,8 +444,10 @@ class App(ttk.Frame):
             if skipped.path.resolve() not in existing:
                 self.items.append(
                     QueueItem(
-                        path=skipped.path, status=ItemStatus.SKIPPED,
-                        detail=skipped.reason, convertible=False,
+                        path=skipped.path,
+                        status=ItemStatus.SKIPPED,
+                        detail=skipped.reason,
+                        convertible=False,
                     )
                 )
                 added += 1
@@ -443,10 +486,16 @@ class App(ttk.Frame):
                 tags.append("done")
             status = item.status.value
             if item.detail:
-                status = f"{status} — {item.detail}" if item.status is not ItemStatus.DONE else status
+                status = (
+                    f"{status} — {item.detail}" if item.status is not ItemStatus.DONE else status
+                )
             self.tree.insert(
-                "", "end", iid=str(index), text=item.path.name,
-                values=(status,), tags=tuple(tags),
+                "",
+                "end",
+                iid=str(index),
+                text=item.path.name,
+                values=(status,),
+                tags=tuple(tags),
             )
         self._refresh_summary()
         # The batch bar is only meaningful with more than one convertible file.
@@ -586,8 +635,12 @@ class App(ttk.Frame):
         self.worker.start()
 
     def _run_batch(
-        self, items, output_dir: Path, options: OcrOptions,
-        image_options: ImageOptions, collision: str,
+        self,
+        items,
+        output_dir: Path,
+        options: OcrOptions,
+        image_options: ImageOptions,
+        collision: str,
     ) -> None:
         """Worker thread. Posts events; never touches a widget.
 
@@ -611,50 +664,79 @@ class App(ttk.Frame):
 
             def progress(stage: str, current: int, page_total: int, _index=index) -> None:
                 self.events.put(
-                    _Event("progress", index=_index,
-                           payload={"stage": stage, "current": current, "total": page_total})
+                    _Event(
+                        "progress",
+                        index=_index,
+                        payload={"stage": stage, "current": current, "total": page_total},
+                    )
                 )
 
             try:
                 result = converter.convert_file(
-                    item.path, progress=progress, cancel=self.cancel_event,
+                    item.path,
+                    progress=progress,
+                    cancel=self.cancel_event,
                     output_dir=output_dir,
                 )
                 output = write_output(
-                    result.markdown, item.path, output_dir, collision=collision  # type: ignore[arg-type]
+                    result.markdown,
+                    item.path,
+                    output_dir,
+                    collision=collision,  # type: ignore[arg-type]
                 )
                 completed += 1
                 self.events.put(
-                    _Event("file_done", index=index, payload={
-                        "markdown": result.markdown,
-                        "output": str(output) if output else "",
-                        "notes": result.notes,
-                        "position": position + 1, "total": total,
-                    })
+                    _Event(
+                        "file_done",
+                        index=index,
+                        payload={
+                            "markdown": result.markdown,
+                            "output": str(output) if output else "",
+                            "notes": result.notes,
+                            "position": position + 1,
+                            "total": total,
+                        },
+                    )
                 )
             except CancelledError:
                 self.events.put(_Event("file_cancelled", index=index))
             except ConversionError as exc:
                 failed += 1
                 self.events.put(
-                    _Event("file_failed", index=index, payload={
-                        "message": exc.user_message(), "position": position + 1, "total": total,
-                    })
+                    _Event(
+                        "file_failed",
+                        index=index,
+                        payload={
+                            "message": exc.user_message(),
+                            "position": position + 1,
+                            "total": total,
+                        },
+                    )
                 )
             except Exception:
                 failed += 1
                 self.events.put(
-                    _Event("file_failed", index=index, payload={
-                        "message": "An unexpected error occurred while converting this file.",
-                        "position": position + 1, "total": total,
-                    })
+                    _Event(
+                        "file_failed",
+                        index=index,
+                        payload={
+                            "message": "An unexpected error occurred while converting this file.",
+                            "position": position + 1,
+                            "total": total,
+                        },
+                    )
                 )
 
         self.events.put(
-            _Event("batch_done", payload={
-                "completed": completed, "failed": failed, "total": total,
-                "cancelled": self.cancel_event.is_set(),
-            })
+            _Event(
+                "batch_done",
+                payload={
+                    "completed": completed,
+                    "failed": failed,
+                    "total": total,
+                    "cancelled": self.cancel_event.is_set(),
+                },
+            )
         )
 
     def _request_cancel(self) -> None:

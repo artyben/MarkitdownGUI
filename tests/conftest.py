@@ -47,25 +47,34 @@ def corpus(tmp_path_factory) -> Path:
     # leaves x at the right margin and the next call has no room to render.
     for _ in range(6):
         pdf.multi_cell(
-            0, 7,
+            0,
+            7,
             "Revenue increased twelve percent across the northern region during the third "
             "quarter, with headcount flat at one hundred and forty eight employees.",
-            new_x="LMARGIN", new_y="NEXT",
+            new_x="LMARGIN",
+            new_y="NEXT",
         )
     pdf.add_page()
     pdf.set_font("helvetica", size=11)
     for _ in range(6):
         pdf.multi_cell(
-            0, 7, "Appendix figures are drawn from the consolidated ledger.",
-            new_x="LMARGIN", new_y="NEXT",
+            0,
+            7,
+            "Appendix figures are drawn from the consolidated ledger.",
+            new_x="LMARGIN",
+            new_y="NEXT",
         )
     pdf.output(str(root / "text_layer.pdf"))
 
     # --- scanned PDF: an image of text, no text layer ---
     page = np.full((1100, 850, 3), 255, dtype=np.uint8)
     y = 140
-    for line in ("SCANNED DOCUMENT", "No text layer exists here.",
-                 "Invoice number INV-2026-0847", "Amount due 4250.00 GBP"):
+    for line in (
+        "SCANNED DOCUMENT",
+        "No text layer exists here.",
+        "Invoice number INV-2026-0847",
+        "Amount due 4250.00 GBP",
+    ):
         cv2.putText(page, line, (60, y), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (10, 10, 10), 2)
         y += 90
     scan = root / "_scan.png"
@@ -80,14 +89,17 @@ def corpus(tmp_path_factory) -> Path:
     table = np.full((420, 900, 3), 255, dtype=np.uint8)
     cols = [40, 300, 500, 700]
     rows = [80, 160, 240, 320]
-    cells = [["Region", "Q1", "Q2", "Q3"],
-             ["North", "1200", "1450", "1610"],
-             ["South", "980", "1020", "1105"],
-             ["East", "1340", "1290", "1388"]]
+    cells = [
+        ["Region", "Q1", "Q2", "Q3"],
+        ["North", "1200", "1450", "1610"],
+        ["South", "980", "1020", "1105"],
+        ["East", "1340", "1290", "1388"],
+    ]
     for r, row in enumerate(cells):
         for c, cell in enumerate(row):
-            cv2.putText(table, cell, (cols[c], rows[r]), cv2.FONT_HERSHEY_SIMPLEX,
-                        0.9, (0, 0, 0), 2)
+            cv2.putText(
+                table, cell, (cols[c], rows[r]), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 0), 2
+            )
     for r in rows:
         cv2.line(table, (20, r + 18), (880, r + 18), (0, 0, 0), 2)
     for x in (20, 280, 480, 680, 880):
@@ -109,8 +121,9 @@ def corpus(tmp_path_factory) -> Path:
     data = CategoryChartData()
     data.categories = ["Q1", "Q2", "Q3", "Q4"]
     data.add_series("Revenue", (1200, 1450, 1610, 1720))
-    slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(2),
-                           Inches(8), Inches(4.5), data)
+    slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(2), Inches(8), Inches(4.5), data
+    )
     slide = prs.slides.add_slide(prs.slide_layouts[5])
     slide.shapes.title.text = "Table"
     slide.shapes.add_picture(str(root / "table_image.png"), Inches(1), Inches(2), width=Inches(7))
@@ -128,7 +141,9 @@ def corpus(tmp_path_factory) -> Path:
     wb.save(str(root / "figures.xlsx"))
 
     # --- plain formats ---
-    (root / "contacts.csv").write_text("name,role\nA Patel,Ops\nJ Okafor,Finance\n", encoding="utf-8")
+    (root / "contacts.csv").write_text(
+        "name,role\nA Patel,Ops\nJ Okafor,Finance\n", encoding="utf-8"
+    )
     (root / "config.json").write_text(json.dumps({"retention_days": 30}), encoding="utf-8")
     (root / "notice.html").write_text(
         "<html><body><h1>Notice</h1><p>Access is <b>restricted</b>.</p></body></html>",
