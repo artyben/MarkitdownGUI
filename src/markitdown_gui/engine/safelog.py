@@ -1,21 +1,24 @@
-"""Sanitising logging — Requirement A3.
+"""Logging that cannot record file names, file paths or document content.
 
-Policy: **no file name, file path, or document content is ever written to a log**, regardless of
-log level, and regardless of whether logging is enabled at all.
+Diagnostics are disabled by default; no log file exists unless :func:`configure_logging` is
+called with ``enabled=True`` by explicit user action.
 
-Two enforcement layers, because either alone has a gap:
+When enabled, every record passes through two independent layers:
 
-1. :class:`RedactingFilter` rewrites ``record.msg`` and ``record.args`` before a handler sees them.
-2. :class:`RedactingFormatter` redacts the *final formatted string*. This is the catch-all — it is
-   the only layer that can scrub exception tracebacks, which embed file paths in frame headers and
-   in the arguments of the raising call.
+1. :class:`RedactingFilter` rewrites the message and its arguments before any handler formats
+   them.
+2. :class:`RedactingFormatter` redacts the fully formatted record. This layer is required because
+   exception tracebacks are rendered by the formatter, after filters have run, and embed the path
+   of every source file in the stack.
 
-Redaction combines pattern matching (anything path-shaped) with an explicitly registered set of
-the values currently being processed, so the exact filename in play is removed even when it does
-not look like a path.
+Redaction combines pattern matching against path-shaped text with an explicitly registered set of
+values in play, so the name of the file currently being converted is removed even when it does
+not resemble a path.
 
-Logging is **disabled by default**. ``configure_logging()`` must be called with ``enabled=True``
-by explicit user action for any log file to exist.
+Handlers are attached to the root logger so that third-party libraries are subject to the same
+policy and cannot bypass it with their own logger.
+
+Verified by ``tests/test_compliance_a3_logging.py``.
 """
 
 from __future__ import annotations
@@ -26,51 +29,56 @@ import re
 import threading
 from pathlib import Path
 
+#: Replacement text substituted for any redacted value.
 REDACTED = "[redacted]"
 
-# --- pattern-based redaction -------------------------------------------------------------
+#: Maximum size of a single diagnostics file, in bytes, before rotation.
+_MAX_LOG_BYTES = 1_000_000
+
+#: Number of rotated diagnostics files retained.
+_LOG_BACKUP_COUNT = 2
+
+#: Shortest value accepted by :func:`register_sensitive`. Shorter strings would match ordinary
+#: prose and redact text that carries no file identity.
+_MIN_SENSITIVE_LENGTH = 3
 
 _DOC_EXTENSIONS = (
     "pdf|docx|doc|pptx|ppt|xlsx|xls|xlsm|csv|tsv|json|xml|rss|html?|htm|txt|md|markdown"
     "|epub|msg|eml|zip|ipynb|png|jpe?g|tiff?|bmp|gif|webp|wav|mp3|m4a|onnx"
 )
 
-# Order is significant: more specific forms must match before more general ones. In
-# particular file:// must precede the drive-letter pattern, which would otherwise match
-# "e:///D:/..." starting inside the word "file".
+# Order is significant: more specific forms match before more general ones. In particular
+# file:// precedes the drive-letter pattern, which would otherwise match "e:///D:/..." starting
+# inside the word "file".
 _PATTERNS: tuple[re.Pattern[str], ...] = (
-    # file:// URIs
     re.compile(r"file://[^\s\"'<>|)\]]*", re.IGNORECASE),
-    # UNC paths: \\server\share\...
     re.compile(r"\\\\[^\s\"'<>|)\]]+"),
-    # Windows absolute paths: C:\... or C:/...
     re.compile(r"[A-Za-z]:[\\/][^\s\"'<>|)\]]*"),
-    # POSIX-style absolute paths with at least two segments
     re.compile(r"(?<![\w.])/(?:[\w.\-+ ]+/)+[\w.\-+]+"),
-    # Any bare filename carrying a document-ish extension
     re.compile(rf"[\w.\-+()\[\]{{}}~!@#$%^&' ]+\.(?:{_DOC_EXTENSIONS})\b", re.IGNORECASE),
 )
-
-# --- explicitly registered sensitive values ----------------------------------------------
 
 _lock = threading.Lock()
 _sensitive: set[str] = set()
 
 
 def register_sensitive(*values: str | Path | None) -> None:
-    """Register values (a path, its basename, its stem) to be scrubbed from all log output.
+    """Register values to be removed from all subsequent log output.
 
-    Called by the converter for each file it processes, so the exact name in play is removed
-    even if it is not path-shaped (e.g. a file literally named ``notes``).
+    For each value, its full text, base name and stem are registered. Called by the converter for
+    each file it processes so that the name in play is redacted even when it is not path-shaped.
+
+    Args:
+        *values: Paths or strings to redact. ``None`` and values shorter than three characters
+            are ignored.
     """
     new: set[str] = set()
     for value in values:
         if not value:
             continue
-        p = Path(str(value))
-        for candidate in (str(p), p.name, p.stem):
-            # Single characters and very short strings would redact ordinary prose.
-            if candidate and len(candidate) >= 3:
+        path = Path(str(value))
+        for candidate in (str(path), path.name, path.stem):
+            if candidate and len(candidate) >= _MIN_SENSITIVE_LENGTH:
                 new.add(candidate)
     if new:
         with _lock:
@@ -78,17 +86,26 @@ def register_sensitive(*values: str | Path | None) -> None:
 
 
 def clear_sensitive() -> None:
+    """Discard all registered sensitive values."""
     with _lock:
         _sensitive.clear()
 
 
 def redact(text: str) -> str:
-    """Remove path-like content and registered sensitive values from *text*."""
+    """Remove path-like content and registered sensitive values from *text*.
+
+    Args:
+        text: Text to redact.
+
+    Returns:
+        The text with every match replaced by :data:`REDACTED`. Text containing no matches is
+        returned unchanged.
+    """
     if not text:
         return text
 
     with _lock:
-        # Longest first, so a full path is replaced before its own basename.
+        # Longest first, so a full path is replaced before its own base name.
         secrets = sorted(_sensitive, key=len, reverse=True)
 
     for secret in secrets:
@@ -101,24 +118,8 @@ def redact(text: str) -> str:
     return text
 
 
-# --- logging integration ------------------------------------------------------------------
-
-
-class RedactingFilter(logging.Filter):
-    """Scrubs the message and its arguments before any handler formats them."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.msg, str):
-            record.msg = redact(record.msg)
-        if record.args:
-            if isinstance(record.args, dict):
-                record.args = {k: _redact_value(v) for k, v in record.args.items()}
-            else:
-                record.args = tuple(_redact_value(a) for a in record.args)
-        return True
-
-
 def _redact_value(value: object) -> object:
+    """Redact a single logging argument, leaving non-textual values unchanged."""
     if isinstance(value, str):
         return redact(value)
     if isinstance(value, Path):
@@ -126,19 +127,50 @@ def _redact_value(value: object) -> object:
     return value
 
 
-class RedactingFormatter(logging.Formatter):
-    """Redacts the fully formatted record — including exception tracebacks.
+class RedactingFilter(logging.Filter):
+    """Redact a record's message and arguments before any handler formats them."""
 
-    This is the layer that actually guarantees the policy. A traceback is rendered by the
-    formatter, after every filter has run, and it contains the absolute path of every source
-    file in the stack plus, frequently, the offending document path in a frame's locals.
-    """
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Redact *record* in place.
+
+        Args:
+            record: Record about to be handled.
+
+        Returns:
+            True always; records are redacted rather than discarded.
+        """
+        if isinstance(record.msg, str):
+            record.msg = redact(record.msg)
+        if record.args:
+            if isinstance(record.args, dict):
+                record.args = {key: _redact_value(value) for key, value in record.args.items()}
+            else:
+                record.args = tuple(_redact_value(arg) for arg in record.args)
+        return True
+
+
+class RedactingFormatter(logging.Formatter):
+    """Redact the fully formatted record, including any exception traceback."""
 
     def format(self, record: logging.LogRecord) -> str:
+        """Format *record* and redact the result.
+
+        Args:
+            record: Record to format.
+
+        Returns:
+            The formatted, redacted text.
+        """
         return redact(super().format(record))
 
 
-_configured = False
+class _LoggingState:
+    """Configuration state, held on an object so no module-level ``global`` is required."""
+
+    configured: bool = False
+
+
+_logging_state = _LoggingState()
 
 
 def configure_logging(
@@ -148,12 +180,18 @@ def configure_logging(
 ) -> None:
     """Configure application logging.
 
-    Diagnostics are **off by default**. When disabled, all logging is routed to a null handler
-    and no file is created anywhere. When enabled by explicit user action, records are written to
-    a size-capped rotating file beneath ``log_dir`` — sanitised by both layers above.
-    """
-    global _configured
+    When disabled, all logging is routed to a null handler and no file is created anywhere.
+    When enabled, records are written to a size-capped rotating file beneath *log_dir*, filtered
+    and formatted by the redaction layers in this module.
 
+    Args:
+        enabled: Whether to write diagnostics to disk. Defaults to False.
+        log_dir: Directory for the diagnostics file. Required when *enabled* is True.
+        level: Minimum level recorded when enabled.
+
+    Raises:
+        ValueError: If *enabled* is True and *log_dir* is not supplied.
+    """
     root = logging.getLogger()
     for handler in list(root.handlers):
         root.removeHandler(handler)
@@ -162,35 +200,41 @@ def configure_logging(
     if not enabled:
         root.addHandler(logging.NullHandler())
         root.setLevel(logging.CRITICAL + 1)
-        _configured = True
+        _logging_state.configured = True
         return
 
     if log_dir is None:
-        raise ValueError("log_dir is required when logging is enabled")
+        message = "log_dir is required when logging is enabled"
+        raise ValueError(message)
     log_dir = Path(log_dir)
     log_dir.mkdir(parents=True, exist_ok=True)
 
     handler = logging.handlers.RotatingFileHandler(
         log_dir / "diagnostics.log",
-        maxBytes=1_000_000,
-        backupCount=2,
+        maxBytes=_MAX_LOG_BYTES,
+        backupCount=_LOG_BACKUP_COUNT,
         encoding="utf-8",
         delay=True,
     )
-    # Note: no %(pathname)s / %(filename)s / %(module)s-with-path fields. Level and logger
-    # name only, so the format string itself cannot leak a path.
+    # The format string carries no %(pathname)s, %(filename)s or equivalent field, so it cannot
+    # itself introduce a path into the record.
     handler.setFormatter(RedactingFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     handler.addFilter(RedactingFilter())
 
-    # Attached to the ROOT logger so that third-party libraries (RapidOCR, pdfminer, urllib3)
-    # are captured by the same policy and cannot bypass it with their own logger.
     root.addHandler(handler)
     root.setLevel(level)
-    _configured = True
+    _logging_state.configured = True
 
 
 def get_logger(name: str) -> logging.Logger:
-    """Obtain a logger. Safe to call before configure_logging()."""
-    if not _configured:
+    """Return a logger, configuring logging as disabled if not yet configured.
+
+    Args:
+        name: Logger name, conventionally the calling module's ``__name__``.
+
+    Returns:
+        The named logger.
+    """
+    if not _logging_state.configured:
         configure_logging(enabled=False)
     return logging.getLogger(name)

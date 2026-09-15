@@ -47,6 +47,7 @@ select = [
     "PTH",  # pathlib over os.path
     "RET",  # return-statement consistency
     "ARG",  # unused arguments
+    "SLF",  # private member access
     "TRY",  # exception-handling antipatterns
     "BLE",  # blind except
     "EM",   # exception message formatting
@@ -70,9 +71,14 @@ convention = "google"
     "D103",    # test functions do not need docstrings when the name states the assertion
     "PLR0915", # test bodies may be long and linear
     "ARG001",  # pytest fixtures are injected but not always referenced directly
+    "SLF001",  # tests exercise internals deliberately
 ]
 # The runtime hook executes before the application and has no importable context.
 "packaging/rthook_block_converters.py" = ["E402"]
+# Replacements for socket API entry points must accept every argument form the standard library
+# accepts, so their signatures are necessarily dynamic. Values are narrowed at the boundary by
+# _host_is_loopback and _address_is_loopback.
+"src/markitdown_gui/engine/egress_guard.py" = ["ANN401"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -91,6 +97,19 @@ strict = true
 warn_unreachable = true
 show_error_codes = true
 pretty = true
+
+# These packages ship no annotations, so every call into them is "untyped". Their return values
+# are narrowed at the call site instead.
+untyped_calls_exclude = [
+    "markitdown",
+    "rapidocr",
+    "rapid_table",
+    "pdfplumber",
+    "pypdfium2",
+    "fpdf",
+    "pptx",
+    "openpyxl",
+]
 
 # Third-party packages that ship no type information.
 [[tool.mypy.overrides]]

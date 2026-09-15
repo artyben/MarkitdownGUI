@@ -1,62 +1,66 @@
-"""Temporary file lifecycle — Requirement A2.
+"""Temporary working directories for conversions that cannot run entirely in memory.
 
-Three operations cannot be performed purely in memory: ZIP recursion, some ``.msg`` extraction
-paths, and rasterising very large PDFs for OCR. For those, and only those, a single temp
-directory is created per conversion run.
+Three operations require a scratch directory: recursion into ZIP archives, some Outlook message
+extraction paths, and rasterising very large PDFs for OCR. All other conversion happens in
+memory.
 
-Guarantees:
+Guarantees provided by this module:
 
-* One directory per run, beneath the user's own ``%TEMP%``, with an unpredictable name.
-* Removed in a ``finally`` block — so teardown happens on success, on handled error, and on
+* One directory per conversion run, created beneath the user's own temporary directory with an
+  unpredictable name.
+* Removal in a ``finally`` block, so teardown occurs on success, on handled error and on
   unhandled exception alike.
-* An ``atexit`` hook removes any run directory still live at interpreter shutdown.
-* A startup sweep removes directories orphaned by a hard kill (task-manager termination, power
-  loss), which no in-process handler can catch.
-* **No temporary file is created outside this directory**, and none is created in the
-  installation directory or the output directory.
+* An ``atexit`` hook removes any directory still open at interpreter shutdown.
+* :func:`sweep_orphans` removes directories left by a process that was killed, which no
+  in-process handler can catch.
+* No temporary file is created outside these directories.
+
+Verified by ``tests/test_compliance_a2_retention.py``.
 """
 
 from __future__ import annotations
 
 import atexit
-import os
 import shutil
 import tempfile
 import time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from .safelog import get_logger
 
 _log = get_logger(__name__)
 
-#: Distinctive prefix so the sweep can recognise our own directories and nothing else.
+#: Prefix identifying directories created by this application, so the sweep touches no others.
 PREFIX = "mdgui-run-"
 
-#: Orphans older than this are removed by the startup sweep.
-_ORPHAN_AGE_SECONDS = 6 * 3600
+#: Age beyond which an orphaned run directory is removed by the startup sweep, in seconds.
+ORPHAN_AGE_SECONDS = 6 * 3600
 
-#: Live run directories, for the atexit hook.
+#: Run directories currently open, for the shutdown hook.
 _live: set[Path] = set()
 
 
 def _destroy(path: Path) -> None:
-    """Remove *path* as completely as the platform permits. Never raises."""
+    """Remove *path* and its contents as completely as the platform permits.
+
+    Never raises: a teardown failure must not mask the error that triggered it.
+
+    Args:
+        path: Directory to remove.
+    """
     if not path.exists():
         return
     try:
-        # Clear read-only attributes that would otherwise defeat rmtree on Windows.
+        # Clear read-only attributes, which would otherwise defeat removal on Windows.
         for child in path.rglob("*"):
-            try:
+            with suppress(OSError):
                 if child.is_file():
-                    os.chmod(child, 0o600)
-            except OSError:
-                pass
+                    child.chmod(0o600)
         shutil.rmtree(path, ignore_errors=True)
-    except Exception:
-        # Never propagate: teardown failure must not mask the original error.
+    except OSError:
         _log.warning("Temporary directory could not be fully removed")
     finally:
         _live.discard(path)
@@ -64,16 +68,19 @@ def _destroy(path: Path) -> None:
 
 @atexit.register
 def _cleanup_at_exit() -> None:
+    """Remove every run directory still open at interpreter shutdown."""
     for path in list(_live):
         _destroy(path)
 
 
 def sweep_orphans() -> int:
-    """Remove run directories left behind by a previous hard kill.
+    """Remove run directories left behind by a process that did not shut down cleanly.
 
-    Called once at application startup. Returns the number removed. Only touches directories
-    matching our own prefix that are older than the orphan threshold, so a concurrently running
-    second instance is never disturbed.
+    Only directories carrying :data:`PREFIX` and older than :data:`ORPHAN_AGE_SECONDS` are
+    removed, so a concurrently running second instance is never disturbed.
+
+    Returns:
+        The number of directories removed.
     """
     removed = 0
     root = Path(tempfile.gettempdir())
@@ -87,7 +94,7 @@ def sweep_orphans() -> int:
         if not path.is_dir() or path in _live:
             continue
         try:
-            if now - path.stat().st_mtime < _ORPHAN_AGE_SECONDS:
+            if now - path.stat().st_mtime < ORPHAN_AGE_SECONDS:
                 continue
         except OSError:
             continue
@@ -101,18 +108,17 @@ def sweep_orphans() -> int:
 
 @contextmanager
 def run_space() -> Iterator[Path]:
-    """Create a per-run temporary directory, guaranteed to be removed on exit.
+    """Create a temporary directory for one conversion run and remove it on exit.
 
-    Usage::
+    The yielded directory is the only permitted location for temporary files during the run.
 
-        with run_space() as tmp:
-            ...            # tmp is the ONLY permitted location for temporary files
-        # tmp no longer exists, whatever happened inside
+    Yields:
+        The created directory, which exists for the duration of the context.
     """
     root = Path(tempfile.gettempdir())
     path = root / f"{PREFIX}{uuid.uuid4().hex}"
-    # mode=0o700: owner-only. On Windows this inherits default per-user ACLs, which are
-    # already restricted to the user's own profile.
+    # Mode 0o700 is owner-only. On Windows the directory inherits the user profile's
+    # restricted ACLs, which are already confined to the current user.
     path.mkdir(mode=0o700, parents=True, exist_ok=False)
     _live.add(path)
     try:
@@ -122,5 +128,5 @@ def run_space() -> Iterator[Path]:
 
 
 def live_count() -> int:
-    """Number of run directories currently open. Used by tests to assert teardown."""
+    """Return the number of run directories currently open."""
     return len(_live)

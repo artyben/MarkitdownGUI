@@ -17,7 +17,7 @@ import socket
 import pytest
 
 from markitdown_gui.engine import egress_guard, registry
-from markitdown_gui.engine.errors import NetworkAccessBlocked
+from markitdown_gui.engine.errors import NetworkAccessBlockedError
 
 # --- control 1: registry pruning -------------------------------------------------------------
 
@@ -65,23 +65,23 @@ def test_guard_is_installed():
 
 
 def test_dns_resolution_is_blocked():
-    with pytest.raises(NetworkAccessBlocked):
+    with pytest.raises(NetworkAccessBlockedError):
         socket.getaddrinfo("example.com", 443)
 
 
 def test_gethostbyname_is_blocked():
-    with pytest.raises(NetworkAccessBlocked):
+    with pytest.raises(NetworkAccessBlockedError):
         socket.gethostbyname("example.com")
 
 
 def test_create_connection_is_blocked():
-    with pytest.raises(NetworkAccessBlocked):
+    with pytest.raises(NetworkAccessBlockedError):
         socket.create_connection(("example.com", 443), timeout=2)
 
 
 def test_raw_socket_connect_to_public_ip_is_blocked():
     """Connecting by literal IP bypasses DNS, so the connect guard must stand on its own."""
-    with pytest.raises(NetworkAccessBlocked):
+    with pytest.raises(NetworkAccessBlockedError):
         socket.socket().connect(("93.184.216.34", 80))
 
 
@@ -89,7 +89,7 @@ def test_udp_sendto_is_blocked():
     """sendto() transmits without connect(), so it needs its own guard."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        with pytest.raises(NetworkAccessBlocked):
+        with pytest.raises(NetworkAccessBlockedError):
             sock.sendto(b"leak", ("93.184.216.34", 53))
     finally:
         sock.close()

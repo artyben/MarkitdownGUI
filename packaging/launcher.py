@@ -45,7 +45,7 @@ def self_check(report_path: str | None) -> int:
     try:
         from markitdown_gui import __version__
         from markitdown_gui.engine import bootstrap, egress_guard, registry
-        from markitdown_gui.engine.errors import NetworkAccessBlocked
+        from markitdown_gui.engine.errors import NetworkAccessBlockedError
 
         bootstrap(diagnostics=False)
         out.write(f"Version: {__version__}\nFrozen:  {getattr(sys, 'frozen', False)}\n\n")
@@ -105,7 +105,7 @@ def self_check(report_path: str | None) -> int:
             try:
                 call()
                 check(label, False, "the call succeeded")
-            except NetworkAccessBlocked:
+            except NetworkAccessBlockedError:
                 check(label, True)
             except Exception as exc:
                 check(label, False, f"blocked, but by {type(exc).__name__}")

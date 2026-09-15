@@ -1,10 +1,10 @@
-"""MarkItDown GUI conversion engine.
+"""Conversion engine.
 
-Headless and GUI-agnostic by design: this package imports nothing from ``markitdown_gui.gui``.
-The security-relevant behaviour (Requirements A1–A3) lives here so that it sits in one auditable
-place rather than being spread through the interface code.
+This package is headless and imports nothing from :mod:`markitdown_gui.gui`. The dependency
+direction is one-way, so that all behaviour subject to the application's operating requirements
+resides in one place.
 
-Call :func:`bootstrap` once at process start, before anything else.
+:func:`bootstrap` must be called once at process start, before any other engine call.
 """
 
 from __future__ import annotations
@@ -12,9 +12,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-# Suppress third-party tqdm progress bars. RapidOCR and RapidTable write them to stdout/stderr,
-# which corrupts console output and, in the packaged GUI build, writes to a stream that may not
-# exist. Set before those libraries are imported anywhere.
+# RapidOCR and RapidTable emit tqdm progress bars on stdout and stderr. In the packaged
+# application those streams may not exist. The variable is set before either library is imported
+# anywhere in the process.
 os.environ.setdefault("TQDM_DISABLE", "1")
 
 from . import egress_guard, tempspace
@@ -24,7 +24,7 @@ from .errors import (
     CorruptFileError,
     EmptyDocumentError,
     FileTooLargeError,
-    NetworkAccessBlocked,
+    NetworkAccessBlockedError,
     NoTextLayerError,
     OutputWriteError,
     PasswordProtectedError,
@@ -38,7 +38,7 @@ __all__ = [
     "CorruptFileError",
     "EmptyDocumentError",
     "FileTooLargeError",
-    "NetworkAccessBlocked",
+    "NetworkAccessBlockedError",
     "NoTextLayerError",
     "OutputWriteError",
     "PasswordProtectedError",
@@ -50,9 +50,12 @@ __all__ = [
 def bootstrap(diagnostics: bool = False, log_dir: Path | None = None) -> None:
     """Initialise the engine. Idempotent.
 
-    Order matters: the egress guard is installed **first**, before logging is configured and
-    long before any converter is constructed, so there is no window in which a component could
-    reach the network.
+    The egress guard is installed before logging is configured and before any converter is
+    constructed, so no component can reach the network at any point during start-up.
+
+    Args:
+        diagnostics: Whether to write a diagnostics log. Defaults to False.
+        log_dir: Directory for the diagnostics log. Required when *diagnostics* is True.
     """
     egress_guard.install()
     configure_logging(enabled=diagnostics, log_dir=log_dir)

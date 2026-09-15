@@ -1,149 +1,173 @@
-"""Process-wide network egress block — Requirement A1, control 3.
+"""Process-wide block on outbound network connections.
 
-Installed before any converter is constructed. Any attempt by any component — including one
-introduced by a future dependency update — to open a connection off this machine raises
-:class:`~.errors.NetworkAccessBlocked` immediately, rather than silently succeeding.
+The guard replaces the connection and name-resolution entry points of the :mod:`socket` module
+so that any attempt to reach an address outside this machine raises
+:class:`~markitdown_gui.engine.errors.NetworkAccessBlockedError`.
 
-**Security boundary: no data can leave this machine.** Connections to loopback (``127.0.0.0/8``,
-``::1``, ``localhost``) are permitted; everything else is refused. Loopback is allowed for one
-practical reason: on Windows :func:`socket.socketpair` is emulated with a loopback TCP connection,
-and blocking it would break standard library machinery for no security benefit. A loopback
-connection cannot transmit data off the device, so the guarantee in Requirement A1 is unaffected.
+Scope of the block:
 
-Name resolution is blocked as well as connection, so a component cannot even discover a remote
-address. The two controls are independent: resolution failing is not relied upon to prevent
-connection.
+* Refused: connections and datagrams to any non-loopback address, and resolution of any
+  non-loopback hostname.
+* Permitted: loopback (``127.0.0.0/8``, ``::1``, ``localhost``). A loopback connection cannot
+  carry data off the device. It is permitted because :func:`socket.socketpair` is implemented on
+  Windows using a loopback TCP connection, which the standard library relies on.
 
-There is no user-accessible setting to disable this guard.
+Connection and resolution are blocked independently: the block on connection does not depend on
+resolution having failed first.
+
+The guard is installed by :func:`markitdown_gui.engine.bootstrap` before any converter is
+constructed, and exposes no means of being disabled.
+
+Verified by ``tests/test_compliance_a1_network.py``.
 """
 
 from __future__ import annotations
 
 import socket
-from typing import Any
+from typing import Any, NoReturn
 
-from .errors import NetworkAccessBlocked
+from .errors import NetworkAccessBlockedError
 
-_installed = False
+# Originals captured at import time, before any replacement occurs.
+_ORIGINAL_CONNECT = socket.socket.connect
+_ORIGINAL_CONNECT_EX = socket.socket.connect_ex
+_ORIGINAL_SENDTO = socket.socket.sendto
+_ORIGINAL_CREATE_CONNECTION = socket.create_connection
+_ORIGINAL_GETADDRINFO = socket.getaddrinfo
+_ORIGINAL_GETHOSTBYNAME = socket.gethostbyname
 
-# Saved originals, kept private so they cannot be trivially restored by other code.
-_orig_connect = socket.socket.connect
-_orig_connect_ex = socket.socket.connect_ex
-_orig_sendto = socket.socket.sendto
-_orig_create_connection = socket.create_connection
-_orig_getaddrinfo = socket.getaddrinfo
-_orig_gethostbyname = socket.gethostbyname
-
-_LOOPBACK_NAMES = {"localhost", "localhost.localdomain", "ip6-localhost", ""}
+#: Hostnames that resolve to this machine's loopback interface.
+_LOOPBACK_NAMES = frozenset({"localhost", "localhost.localdomain", "ip6-localhost", ""})
 
 
-def _host_is_loopback(host: Any) -> bool:
-    """True if *host* unambiguously refers to this machine's loopback interface."""
+class _GuardState:
+    """Installation state, held on an object so no module-level ``global`` is required."""
+
+    installed: bool = False
+
+
+_state = _GuardState()
+
+
+def _host_is_loopback(host: object) -> bool:
+    """Return whether *host* refers unambiguously to the loopback interface.
+
+    Args:
+        host: Hostname or address in any form a socket call may supply.
+
+    Returns:
+        True for loopback names and addresses, and for ``None``, which denotes no target.
+    """
     if host is None:
-        return True  # e.g. bind-style calls with no target
-    if isinstance(host, (bytes, bytearray)):
-        try:
-            host = host.decode("ascii", "ignore")
-        except Exception:
-            return False
+        return True
+    if isinstance(host, bytes | bytearray):
+        host = host.decode("ascii", "ignore")
     if not isinstance(host, str):
         return False
 
-    h = host.strip().strip("[]").lower()
-    if h in _LOOPBACK_NAMES:
-        return True
-    if h == "::1":
-        return True
-    if h.startswith("127."):
-        return True
-    # IPv4-mapped loopback, e.g. ::ffff:127.0.0.1
-    if h.startswith("::ffff:127."):
-        return True
-    return False
+    name = host.strip().strip("[]").lower()
+    return (
+        name in _LOOPBACK_NAMES
+        or name == "::1"
+        or name.startswith("127.")
+        or name.startswith("::ffff:127.")
+    )
 
 
-def _address_is_loopback(address: Any) -> bool:
-    """Interpret the many shapes a socket address can take."""
+def _address_is_loopback(address: object) -> bool:
+    """Return whether a socket address denotes the loopback interface or a local socket.
+
+    Args:
+        address: Address in any of the forms accepted by the socket API.
+
+    Returns:
+        True for loopback addresses and for AF_UNIX paths, which are local by definition.
+    """
     if isinstance(address, tuple) and address:
         return _host_is_loopback(address[0])
-    if isinstance(address, (str, bytes, bytearray)):
-        # AF_UNIX path, or a string host. AF_UNIX is local by definition.
-        return True
-    return False
+    return isinstance(address, str | bytes | bytearray)
 
 
-def _blocked(what: str) -> NetworkAccessBlocked:
-    return NetworkAccessBlocked(f"Blocked attempt: {what}.")
+def _refuse(operation: str) -> NoReturn:
+    """Raise :class:`NetworkAccessBlockedError` for a refused *operation*.
+
+    Raises:
+        NetworkAccessBlockedError: Always.
+    """
+    message = f"Blocked attempt: {operation}."
+    raise NetworkAccessBlockedError(message)
 
 
-# --- patched callables ---------------------------------------------------------------------
-
-
-def _guarded_connect(self: socket.socket, address: Any) -> Any:
+def _guarded_connect(self: socket.socket, address: Any) -> None:
+    """Replace :meth:`socket.socket.connect`, refusing non-loopback targets."""
     if not _address_is_loopback(address):
-        raise _blocked("outbound socket connection")
-    return _orig_connect(self, address)
+        _refuse("outbound socket connection")
+    _ORIGINAL_CONNECT(self, address)
 
 
-def _guarded_connect_ex(self: socket.socket, address: Any) -> Any:
+def _guarded_connect_ex(self: socket.socket, address: Any) -> int:
+    """Replace :meth:`socket.socket.connect_ex`, refusing non-loopback targets."""
     if not _address_is_loopback(address):
-        raise _blocked("outbound socket connection")
-    return _orig_connect_ex(self, address)
+        _refuse("outbound socket connection")
+    return _ORIGINAL_CONNECT_EX(self, address)
 
 
-def _guarded_sendto(self: socket.socket, data: Any, *args: Any) -> Any:
-    # sendto() transmits without a prior connect(), so it needs its own guard.
+def _guarded_sendto(self: socket.socket, data: Any, *args: Any) -> int:
+    """Replace :meth:`socket.socket.sendto`, refusing non-loopback targets.
+
+    Datagrams are sent without a preceding ``connect``, so this path requires its own check.
+    """
     address = args[-1] if args else None
     if address is not None and not _address_is_loopback(address):
-        raise _blocked("outbound datagram")
-    return _orig_sendto(self, data, *args)
+        _refuse("outbound datagram")
+    return _ORIGINAL_SENDTO(self, data, *args)
 
 
-def _guarded_create_connection(address: Any, *args: Any, **kwargs: Any) -> Any:
+def _guarded_create_connection(address: Any, *args: Any, **kwargs: Any) -> socket.socket:
+    """Replace :func:`socket.create_connection`, refusing non-loopback targets."""
     if not _address_is_loopback(address):
-        raise _blocked("outbound connection")
-    return _orig_create_connection(address, *args, **kwargs)
+        _refuse("outbound connection")
+    return _ORIGINAL_CREATE_CONNECTION(address, *args, **kwargs)
 
 
 def _guarded_getaddrinfo(host: Any, port: Any, *args: Any, **kwargs: Any) -> Any:
+    """Replace :func:`socket.getaddrinfo`, refusing non-loopback hostnames."""
     if not _host_is_loopback(host):
-        raise _blocked("DNS / name resolution")
-    return _orig_getaddrinfo(host, port, *args, **kwargs)
+        _refuse("DNS / name resolution")
+    return _ORIGINAL_GETADDRINFO(host, port, *args, **kwargs)
 
 
-def _guarded_gethostbyname(hostname: Any) -> Any:
+def _guarded_gethostbyname(hostname: Any) -> str:
+    """Replace :func:`socket.gethostbyname`, refusing non-loopback hostnames."""
     if not _host_is_loopback(hostname):
-        raise _blocked("DNS / name resolution")
-    return _orig_gethostbyname(hostname)
-
-
-# --- installation --------------------------------------------------------------------------
+        _refuse("DNS / name resolution")
+    return _ORIGINAL_GETHOSTBYNAME(hostname)
 
 
 def install() -> None:
-    """Install the egress guard. Idempotent; safe to call in worker processes."""
-    global _installed
-    if _installed:
+    """Install the guard. Idempotent, and safe to call in worker processes."""
+    if _state.installed:
         return
 
-    socket.socket.connect = _guarded_connect  # type: ignore[method-assign]
-    socket.socket.connect_ex = _guarded_connect_ex  # type: ignore[method-assign]
-    socket.socket.sendto = _guarded_sendto  # type: ignore[method-assign]
-    socket.create_connection = _guarded_create_connection  # type: ignore[assignment]
-    socket.getaddrinfo = _guarded_getaddrinfo  # type: ignore[assignment]
-    socket.gethostbyname = _guarded_gethostbyname  # type: ignore[assignment]
+    socket.socket.connect = _guarded_connect  # type: ignore[method-assign,assignment]
+    socket.socket.connect_ex = _guarded_connect_ex  # type: ignore[method-assign,assignment]
+    socket.socket.sendto = _guarded_sendto  # type: ignore[method-assign,assignment]
+    socket.create_connection = _guarded_create_connection
+    socket.getaddrinfo = _guarded_getaddrinfo
+    socket.gethostbyname = _guarded_gethostbyname
 
-    _installed = True
+    _state.installed = True
 
 
 def is_installed() -> bool:
-    return _installed
+    """Return whether the guard is currently installed in this process."""
+    return _state.installed
 
 
 def worker_initializer() -> None:
-    """Initializer for ProcessPoolExecutor workers.
+    """Install the guard in a worker process.
 
-    Child processes get a fresh interpreter, so the guard must be installed there too. Without
-    this, OCR workers would be unguarded.
+    A child process starts with a fresh interpreter, so the guard must be installed there too.
+    Intended as the ``initializer`` argument to a process pool.
     """
     install()
