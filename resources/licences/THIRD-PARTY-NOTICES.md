@@ -9,6 +9,7 @@ obligation on this application beyond retention of these notices.
 | altgraph | 0.17.5 | MIT | altgraph-LICENSE |
 | antlr4-python3-runtime | 4.9.3 | BSD | — |
 | arrow | 1.4.0 | Apache Software License | arrow-LICENSE |
+| ast_serialize | 0.11.2 | MIT | ast_serialize-LICENSE |
 | attrs | 26.1.0 | MIT | attrs-LICENSE |
 | beautifulsoup4 | 4.15.0 | MIT License | beautifulsoup4-AUTHORS |
 | boolean.py | 5.0 | BSD-2-Clause | boolean.py-LICENSE.txt |
@@ -38,6 +39,7 @@ obligation on this application beyond retention of these notices.
 | jsonschema | 4.26.0 | MIT | jsonschema-COPYING |
 | jsonschema-specifications | 2025.9.1 | MIT | jsonschema-specifications-COPYING |
 | lark | 1.3.1 | MIT | lark-LICENSE |
+| librt | 0.15.0 | MIT | librt-LICENSE |
 | license-expression | 30.4.4 | Apache-2.0 | license-expression-AUTHORS.rst |
 | lxml | 6.1.1 | BSD-3-Clause | lxml-LICENSE.txt |
 | magika | 0.6.3 | Apache-2.0 | — |
@@ -45,6 +47,8 @@ obligation on this application beyond retention of these notices.
 | markdownify | 1.2.3 | MIT License | markdownify-LICENSE |
 | markitdown | 0.1.7 | MIT | — |
 | mpmath | 1.3.0 | BSD | mpmath-LICENSE |
+| mypy | 2.3.1 | MIT | mypy-LICENSE |
+| mypy_extensions | 1.1.0 | MIT | mypy_extensions-LICENSE |
 | numpy | 2.5.1 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | numpy-LICENSE.txt |
 | olefile | 0.47 | BSD | olefile-LICENSE.txt |
 | omegaconf | 2.3.1 | BSD License | omegaconf-LICENSE |
@@ -54,6 +58,7 @@ obligation on this application beyond retention of these notices.
 | packageurl-python | 0.17.6 | MIT | — |
 | packaging | 26.2 | Apache-2.0 OR BSD-2-Clause | packaging-LICENSE |
 | pandas | 3.0.5 | BSD 3-Clause License | pandas-LICENSE |
+| pathspec | 1.1.1 | Mozilla Public License 2.0 (MPL 2.0) | pathspec-LICENSE |
 | pdfminer.six | 20260107 | MIT | pdfminer.six-LICENSE |
 | pdfplumber | 0.11.10 | MIT License | pdfplumber-LICENSE.txt |
 | pefile | 2024.8.26 | MIT | pefile-LICENSE |
@@ -85,6 +90,7 @@ obligation on this application beyond retention of these notices.
 | rfc3986-validator | 0.1.1 | MIT license | rfc3986-validator-AUTHORS.rst |
 | rfc3987-syntax | 1.1.0 | MIT | rfc3987-syntax-LICENSE |
 | rpds-py | 2026.6.3 | MIT | rpds-py-LICENSE |
+| ruff | 0.16.7 | MIT | ruff-LICENSE |
 | setuptools | 83.0.0 | MIT | setuptools-LICENSE |
 | shapely | 2.1.2 | BSD 3-Clause | shapely-LICENSE.txt |
 | six | 1.17.0 | MIT | six-LICENSE |

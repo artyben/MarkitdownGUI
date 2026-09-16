@@ -1,26 +1,27 @@
-"""PyInstaller runtime hook — Requirement A1, control 2.
+"""PyInstaller runtime hook replacing excluded converters with stubs.
 
-The network-capable converter modules are excluded from the package, but
+The network-capable converters are excluded from the package, but
 ``markitdown/converters/__init__.py`` imports every converter unconditionally, so their absence
-would break the import of the library itself.
+would prevent the library from importing at all.
 
-This hook runs before any application code and installs **stub modules** in their place. The
-result:
+This hook runs before any application code and installs stub modules in their place, so that:
 
-* the real converter code is genuinely absent from the distributed package — verifiable by
-  inspecting the installed directory;
+* the real converter code is genuinely absent from the distributed package, which can be
+  confirmed by inspecting the installed directory;
 * the library imports successfully;
-* any attempt to construct one of these converters raises immediately, acting as a tripwire
-  rather than failing silently.
+* any attempt to construct one of these converters raises immediately.
 
-This is strictly stronger than shipping the real code and merely declining to register it.
+This is stronger than shipping the real code and declining to register it.
 """
+
+from __future__ import annotations
 
 import sys
 import types
+from typing import Any, NoReturn
 
-#: Excluded module -> the names ``markitdown.converters.__init__`` imports from it.
-_BLOCKED = {
+#: Excluded module mapped to the names ``markitdown.converters.__init__`` imports from it.
+_BLOCKED: dict[str, tuple[str, ...]] = {
     "markitdown.converters._wikipedia_converter": ("WikipediaConverter",),
     "markitdown.converters._youtube_converter": ("YouTubeConverter",),
     "markitdown.converters._bing_serp_converter": ("BingSerpConverter",),
@@ -35,32 +36,50 @@ _BLOCKED = {
     ),
 }
 
+#: Attribute marking a stub, so the self-check can confirm the real code is absent.
+STUB_MARKER = "_markitdown_gui_stub"
+
 _REASON = (
     "This converter is deliberately excluded from MarkItDown GUI because it transmits data "
     "off this machine. All processing in this application is local."
 )
 
 
-def _make_stub(name):
-    def _blocked(*_args, **_kwargs):
-        raise RuntimeError(f"{name} is not available. {_REASON}")
+def _make_stub(name: str) -> type:
+    """Build a stub class that refuses construction.
+
+    Args:
+        name: Name of the excluded class.
+
+    Returns:
+        A class whose construction raises :class:`RuntimeError`.
+    """
+
+    def _refuse(*_args: Any, **_kwargs: Any) -> NoReturn:  # noqa: ANN401
+        message = f"{name} is not available. {_REASON}"
+        raise RuntimeError(message)
 
     return type(
         name,
         (),
         {
-            "__init__": _blocked,
-            "__new__": _blocked,
+            "__init__": _refuse,
+            "__new__": _refuse,
             "__doc__": f"Excluded stub for {name}. {_REASON}",
-            "_markitdown_gui_stub": True,
+            STUB_MARKER: True,
         },
     )
 
 
-for _module_name, _symbols in _BLOCKED.items():
-    _module = types.ModuleType(_module_name)
-    _module.__doc__ = f"Excluded stub module. {_REASON}"
-    _module._markitdown_gui_stub = True
-    for _symbol in _symbols:
-        setattr(_module, _symbol, _make_stub(_symbol))
-    sys.modules[_module_name] = _module
+def _install_stubs() -> None:
+    """Replace every excluded module in :data:`sys.modules` with a stub."""
+    for module_name, symbols in _BLOCKED.items():
+        module = types.ModuleType(module_name)
+        module.__doc__ = f"Excluded stub module. {_REASON}"
+        setattr(module, STUB_MARKER, True)
+        for symbol in symbols:
+            setattr(module, symbol, _make_stub(symbol))
+        sys.modules[module_name] = module
+
+
+_install_stubs()

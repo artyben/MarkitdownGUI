@@ -1,4 +1,4 @@
-"""Headless engine checker — Phase 2 validation tool.
+r"""Headless engine checker — Phase 2 validation tool.
 
 Runs the conversion engine over a file or folder so conversion quality can be judged on real
 documents before the GUI and installer exist. This is a development tool, not the product.
@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from markitdown_gui.engine import bootstrap
 from markitdown_gui.engine.converter import (
     IMAGE_EXTENSIONS,
+    ConversionResult,
     Converter,
     OcrOptions,
     write_output,
@@ -62,6 +63,7 @@ KNOWN_EXTENSIONS = {
 
 
 def collect(target: Path) -> list[Path]:
+    """Return the convertible files in *target*, which may be a file or a folder."""
     if target.is_file():
         return [target]
     return sorted(
@@ -69,7 +71,36 @@ def collect(target: Path) -> list[Path]:
     )
 
 
+def _summarise(result: ConversionResult, elapsed: float) -> str:
+    """Describe one conversion outcome in a single line.
+
+    Args:
+        result: The conversion outcome.
+        elapsed: Time the conversion took, in seconds.
+
+    Returns:
+        A pipe-separated summary of size, duration and what recognition contributed.
+    """
+    parts = [f"{len(result.markdown):,} chars", f"{elapsed:.1f}s"]
+    if result.pages_total:
+        parts.append(f"{result.pages_total}p")
+    if result.pages_ocred:
+        parts.append(f"OCR {result.pages_ocred}p")
+    if result.figures_ocred:
+        parts.append(f"OCR {result.figures_ocred} fig")
+    if result.tables_recognised:
+        parts.append(f"{result.tables_recognised} table")
+    if result.images_exported:
+        parts.append(f"{result.images_exported} image(s) exported")
+    return " | ".join(parts)
+
+
 def main() -> int:
+    """Convert the requested files and report the outcome.
+
+    Returns:
+        0 if every file converted, 1 if any failed, 2 if the input does not exist.
+    """
     parser = argparse.ArgumentParser(description="MarkItDown GUI engine checker")
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
@@ -116,25 +147,16 @@ def main() -> int:
         try:
             result = converter.convert_file(path)
             written = write_output(result.markdown, path, args.output)
-            elapsed = time.time() - t0
             succeeded += 1
             if not args.quiet:
-                bits = [f"{len(result.markdown):,} chars", f"{elapsed:.1f}s"]
-                if result.pages_total:
-                    bits.append(f"{result.pages_total}p")
-                if result.pages_ocred:
-                    bits.append(f"OCR {result.pages_ocred}p")
-                if result.figures_ocred:
-                    bits.append(f"OCR {result.figures_ocred} fig")
-                if result.tables_recognised:
-                    bits.append(f"{result.tables_recognised} table")
                 print(f"  OK    {path.name}")
-                print(f"        {' | '.join(bits)} -> {written.name if written else 'skipped'}")
+                summary = _summarise(result, time.time() - t0)
+                print(f"        {summary} -> {written.name if written else 'skipped'}")
         except ConversionError as exc:
             failed += 1
             print(f"  FAIL  {path.name}")
             print(f"        {exc.user_message()}")
-        except Exception as exc:  # unexpected: show it, this is a dev tool
+        except Exception as exc:  # noqa: BLE001  (a development tool reports anything)
             failed += 1
             print(f"  ERROR {path.name}")
             print(f"        {type(exc).__name__}: {exc}")

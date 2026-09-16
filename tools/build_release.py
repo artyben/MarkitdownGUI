@@ -1,4 +1,4 @@
-"""One-command reproducible release build — specification §10.3.
+r"""One-command reproducible release build — specification §10.3.
 
 Runs the full pipeline, with the compliance tests as **gates**: if any of them fails, no
 artefact is produced. That is the point — the A1/A2/A3 tests are not advisory.
@@ -47,13 +47,32 @@ ISCC_CANDIDATES = [
 
 
 def run(label: str, command: list[str], cwd: Path | None = None) -> None:
+    """Run one build step, stopping the build if it fails.
+
+    Args:
+        label: Step name, shown before the command runs.
+        command: Command and arguments to execute.
+        cwd: Working directory. Defaults to the project root.
+
+    Raises:
+        SystemExit: If the command returns a non-zero exit code.
+    """
     print(f"\n=== {label} ===")
-    result = subprocess.run(command, cwd=str(cwd or PROJECT_ROOT))
+    result = subprocess.run(command, cwd=str(cwd or PROJECT_ROOT), check=False)
     if result.returncode != 0:
-        raise SystemExit(f"BUILD FAILED at: {label} (exit {result.returncode})")
+        message = f"BUILD FAILED at: {label} (exit {result.returncode})"
+        raise SystemExit(message)
 
 
 def sha256(path: Path) -> str:
+    """Return the uppercase SHA-256 digest of a file.
+
+    Args:
+        path: File to hash.
+
+    Returns:
+        The digest as uppercase hexadecimal.
+    """
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
@@ -61,8 +80,9 @@ def sha256(path: Path) -> str:
     return digest.hexdigest().upper()
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
+def _parse_args() -> argparse.Namespace:
+    """Parse the command line."""
+    parser = argparse.ArgumentParser(description="Build a release of MarkItDown GUI.")
     parser.add_argument("--version", default="0.1.0")
     parser.add_argument(
         "--skip-tests",
@@ -74,31 +94,54 @@ def main() -> int:
         action="store_true",
         help="NOT for release builds; skips lint, format and type gates",
     )
-    args = parser.parse_args()
+    return parser.parse_args()
 
-    python = sys.executable
-    started = datetime.now(UTC)
-    print(f"MarkItDown GUI release build {args.version}")
-    print(f"Started {started.isoformat()}")
 
-    # 1 - models must match their recorded hashes
+def _run_gates(python: str, *, skip_quality: bool, skip_tests: bool) -> None:
+    """Run the model, quality and test gates.
+
+    Args:
+        python: Interpreter to run the gates with.
+        skip_quality: Whether to skip lint, format and type checks.
+        skip_tests: Whether to skip the test suite.
+
+    Raises:
+        SystemExit: If any gate fails.
+    """
     run("Verify bundled models", [python, "tools/fetch_models.py", "--verify"])
 
-    # 2 - code quality gates (configuration in pyproject.toml)
-    if args.skip_quality:
+    # Configuration for all three quality gates is in pyproject.toml.
+    if skip_quality:
         print("\n!! QUALITY GATES SKIPPED - this artefact must not be released !!")
     else:
         run("Lint (ruff)", [python, "-m", "ruff", "check", "."])
         run("Format check (ruff)", [python, "-m", "ruff", "format", "--check", "."])
         run("Static types (mypy --strict)", [python, "-m", "mypy"])
 
-    # 3 - build gate
-    if args.skip_tests:
+    if skip_tests:
         print("\n!! TESTS SKIPPED - this artefact must not be released !!")
     else:
         run("Test suite (build gate: A1/A2/A3 compliance)", [python, "-m", "pytest", "-q"])
 
-    # 3 - licence notices
+
+def main() -> int:
+    """Run the full release pipeline.
+
+    Returns:
+        0 on success.
+
+    Raises:
+        SystemExit: If any gate or build step fails.
+    """
+    args = _parse_args()
+
+    python = sys.executable
+    started = datetime.now(UTC)
+    print(f"MarkItDown GUI release build {args.version}")
+    print(f"Started {started.isoformat()}")
+
+    _run_gates(python, skip_quality=args.skip_quality, skip_tests=args.skip_tests)
+
     run("Collect licence texts", [python, "tools/collect_licences.py"])
 
     # 4 - freeze
@@ -123,19 +166,22 @@ def main() -> int:
     # 5 - verify the artefact we just built, not the source tree
     app = DIST / "MarkItDownGUI" / "MarkItDownGUI.exe"
     if not app.is_file():
-        raise SystemExit("BUILD FAILED: application executable not produced")
+        message = "BUILD FAILED: application executable not produced"
+        raise SystemExit(message)
     report = BUILD_ROOT / "selfcheck.txt"
     print("\n=== Frozen application self-check ===")
-    result = subprocess.run([str(app), "--self-check", str(report)])
+    result = subprocess.run([str(app), "--self-check", str(report)], check=False)
     if report.is_file():
         print(report.read_text(encoding="utf-8"))
     if result.returncode != 0:
-        raise SystemExit("BUILD FAILED: the frozen application failed its self-check")
+        message = "BUILD FAILED: the frozen application failed its self-check"
+        raise SystemExit(message)
 
     # 6 - installer
     iscc = next((p for p in ISCC_CANDIDATES if p.is_file()), None)
     if iscc is None:
-        raise SystemExit("BUILD FAILED: Inno Setup (ISCC.exe) not found")
+        message = "BUILD FAILED: Inno Setup (ISCC.exe) not found"
+        raise SystemExit(message)
     RELEASE.mkdir(parents=True, exist_ok=True)
     run(
         "Inno Setup installer",
@@ -152,13 +198,20 @@ def main() -> int:
     # 7 - provenance
     installer = RELEASE / f"MarkItDownGUI-{args.version}-Setup.exe"
     if not installer.is_file():
-        raise SystemExit("BUILD FAILED: installer not produced")
+        message = "BUILD FAILED: installer not produced"
+        raise SystemExit(message)
 
     digest = sha256(installer)
     installed_size = sum(
         f.stat().st_size for f in (DIST / "MarkItDownGUI").rglob("*") if f.is_file()
     )
     finished = datetime.now(UTC)
+
+    skipped_note = "SKIPPED - NOT RELEASABLE"
+    quality_outcome = (
+        skipped_note if args.skip_quality else "ruff, ruff format, mypy --strict: passed"
+    )
+    test_outcome = skipped_note if args.skip_tests else "passed (build gate)"
 
     lines = [
         "# Build Report",
@@ -167,9 +220,8 @@ def main() -> int:
         f"- **Built (UTC):** {finished.isoformat()}",
         f"- **Duration:** {(finished - started).total_seconds():.0f} s",
         f"- **Python:** {sys.version.split()[0]}",
-        f"- **Quality gates:** "
-        f"{'SKIPPED - NOT RELEASABLE' if args.skip_quality else 'ruff, ruff format, mypy --strict: passed'}",
-        f"- **Tests:** {'SKIPPED - NOT RELEASABLE' if args.skip_tests else 'passed (build gate)'}",
+        f"- **Quality gates:** {quality_outcome}",
+        f"- **Tests:** {test_outcome}",
         "- **Frozen self-check:** passed",
         "",
         "## Artefact",

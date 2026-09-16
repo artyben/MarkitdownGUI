@@ -1,4 +1,4 @@
-"""Collect third-party licence texts for redistribution.
+r"""Collect third-party licence texts for redistribution.
 
 Every bundled component is under a permissive or weak-copyleft licence whose sole obligation is
 notice retention (see `compliance/LICENCE_INVENTORY.md`). This script gathers those notices from
@@ -23,11 +23,17 @@ LICENCE_FILE_HINTS = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "AUTHORS")
 
 
 def looks_like_licence(name: str) -> bool:
+    """Return whether a filename looks like a licence or notice file."""
     upper = name.upper()
     return any(upper.startswith(hint) for hint in LICENCE_FILE_HINTS)
 
 
 def main() -> int:
+    """Collect every bundled component's licence text and write the index.
+
+    Returns:
+        0 on success.
+    """
     TARGET.mkdir(parents=True, exist_ok=True)
     for stale in TARGET.glob("*"):
         if stale.is_file():
@@ -75,7 +81,9 @@ def main() -> int:
                 ".BSD",
             ):
                 try:
-                    source = Path(dist.locate_file(file))
+                    # locate_file returns the importlib SimplePath protocol, which Path does
+                    # not accept directly; its string form is a filesystem path.
+                    source = Path(str(dist.locate_file(file)))
                     if not source.is_file():
                         continue
                     destination = TARGET / f"{name}-{Path(file.name).name}"
@@ -83,7 +91,7 @@ def main() -> int:
                     written = destination.name
                     collected += 1
                     break
-                except Exception:
+                except OSError:
                     continue
 
         if written is None:

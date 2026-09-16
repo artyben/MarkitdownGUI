@@ -1,4 +1,4 @@
-"""Scan project files and built artefacts for identifying information.
+r"""Scan project files and built artefacts for identifying information.
 
 Run before handing the project or a release to anyone outside the team:
 
@@ -23,9 +23,12 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
+#: A labelled set of byte patterns to search for.
+PatternList = list[tuple[str, re.Pattern[bytes]]]
 
-def _local_identity_patterns() -> list[tuple[str, re.Pattern[bytes]]]:
-    """Patterns derived from *this* machine.
+
+def _local_identity_patterns() -> PatternList:
+    r"""Patterns derived from *this* machine.
 
     Deliberately specific rather than generic. A blanket e-mail or ``C:\\Users\\*`` regex matches
     thousands of strings inside third-party wheels — upstream maintainer addresses, and the
@@ -33,7 +36,7 @@ def _local_identity_patterns() -> list[tuple[str, re.Pattern[bytes]]]:
     only thing that actually matters here: whether *this developer's* identity has leaked into
     something being handed to an external reviewer.
     """
-    patterns: list[tuple[str, re.Pattern[bytes]]] = []
+    patterns: PatternList = []
 
     def add_identifier(label: str, value: str | None) -> None:
         """Match an identifier only where it appears as a *path component*.
@@ -67,7 +70,7 @@ def _local_identity_patterns() -> list[tuple[str, re.Pattern[bytes]]]:
 
 #: Checked in project files only. Third-party wheels are full of upstream maintainers' addresses,
 #: which are their metadata, not ours, and are not something we can or should strip.
-PROJECT_ONLY_PATTERNS: list[tuple[str, re.Pattern[bytes]]] = [
+PROJECT_ONLY_PATTERNS: PatternList = [
     (
         "Personal email address",
         re.compile(
@@ -77,7 +80,7 @@ PROJECT_ONLY_PATTERNS: list[tuple[str, re.Pattern[bytes]]] = [
 ]
 
 
-PATTERNS: list[tuple[str, re.Pattern[bytes]]] = _local_identity_patterns()
+PATTERNS: PatternList = _local_identity_patterns()
 
 #: Files and directories that are permitted to match.
 EXCLUDED_DIRS = {
@@ -120,10 +123,21 @@ TEXT_SUFFIXES = {
 
 
 def is_allowed(match: bytes) -> bool:
+    """Return whether *match* is one of the permitted false positives."""
     return any(re.search(pattern, match) for pattern in ALLOWED)
 
 
-def scan_file(path: Path, patterns=None) -> list[tuple[str, str]]:
+def scan_file(path: Path, patterns: PatternList | None = None) -> list[tuple[str, str]]:
+    """Scan one file for identifying information.
+
+    Args:
+        path: File to scan.
+        patterns: Patterns to apply. Defaults to the machine-derived patterns.
+
+    Returns:
+        One ``(label, matched_text)`` pair per finding. Empty if the file is clean or
+        cannot be read.
+    """
     try:
         data = path.read_bytes()
     except OSError:
@@ -135,15 +149,22 @@ def scan_file(path: Path, patterns=None) -> list[tuple[str, str]]:
             text = match.group(0)
             if is_allowed(text):
                 continue
-            try:
-                rendered = text.decode("utf-8", "replace")
-            except Exception:
-                rendered = repr(text)
-            findings.append((label, rendered))
+            findings.append((label, text.decode("utf-8", "replace")))
     return findings
 
 
 def walk(root: Path, *, text_only: bool, include_project_only: bool) -> list[tuple[Path, str, str]]:
+    """Scan a directory tree.
+
+    Args:
+        root: Directory to scan.
+        text_only: Whether to scan only text file types.
+        include_project_only: Whether to apply the patterns that are checked in project
+            files but not in third-party artefacts.
+
+    Returns:
+        One ``(path, label, matched_text)`` triple per finding.
+    """
     patterns = PATTERNS + (PROJECT_ONLY_PATTERNS if include_project_only else [])
     results: list[tuple[Path, str, str]] = []
     for dirpath, dirnames, filenames in os.walk(root):
@@ -160,6 +181,16 @@ def walk(root: Path, *, text_only: bool, include_project_only: bool) -> list[tup
 
 
 def report(title: str, findings: list[tuple[Path, str, str]], root: Path) -> int:
+    """Print a section of the report.
+
+    Args:
+        title: Section heading.
+        findings: Findings to report.
+        root: Directory paths are shown relative to.
+
+    Returns:
+        The number of distinct findings.
+    """
     print(f"\n=== {title} ===")
     if not findings:
         print("  CLEAN - no identifying information found")
@@ -183,6 +214,11 @@ def report(title: str, findings: list[tuple[Path, str, str]], root: Path) -> int
 
 
 def main() -> int:
+    """Scan the project, and optionally a build, for identifying information.
+
+    Returns:
+        0 if clean, 1 if anything was found, 2 if the build path does not exist.
+    """
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--dist",

@@ -1,4 +1,4 @@
-"""Phase 4 — performance and memory profiling.
+r"""Phase 4 — performance and memory profiling.
 
 Measures conversion throughput and peak memory across representative workloads and writes a
 report for the compliance pack (specification §14, "Test report").
@@ -29,6 +29,8 @@ from markitdown_gui.engine.converter import Converter, OcrOptions
 
 @dataclass
 class Measurement:
+    """One measured workload."""
+
     workload: str
     detail: str
     seconds: float
@@ -39,7 +41,16 @@ class Measurement:
 
 
 def make_text_pdf(path: Path, pages: int) -> Path:
-    from fpdf import FPDF
+    """Generate a PDF with a text layer.
+
+    Args:
+        path: File to write.
+        pages: Number of pages to generate.
+
+    Returns:
+        The path written.
+    """
+    from fpdf import FPDF  # noqa: PLC0415  (deferred: build-time fixture dependency)
 
     pdf = FPDF()
     for index in range(pages):
@@ -60,9 +71,18 @@ def make_text_pdf(path: Path, pages: int) -> Path:
 
 
 def make_scanned_pdf(path: Path, pages: int) -> Path:
-    import cv2
-    import numpy as np
-    from fpdf import FPDF
+    """Generate a PDF whose pages are images, with no text layer.
+
+    Args:
+        path: File to write.
+        pages: Number of pages to generate.
+
+    Returns:
+        The path written.
+    """
+    import cv2  # noqa: PLC0415  (deferred: build-time fixture dependency)
+    import numpy as np  # noqa: PLC0415  (deferred: build-time fixture dependency)
+    from fpdf import FPDF  # noqa: PLC0415  (deferred: build-time fixture dependency)
 
     page_image = np.full((1100, 850, 3), 255, dtype=np.uint8)
     y = 120
@@ -88,6 +108,17 @@ def make_scanned_pdf(path: Path, pages: int) -> Path:
 
 
 def measure(workload: str, detail: str, path: Path, options: OcrOptions) -> Measurement:
+    """Convert one document and record the time and peak memory it used.
+
+    Args:
+        workload: Name of the workload.
+        detail: Configuration description.
+        path: Document to convert.
+        options: Recognition settings.
+
+    Returns:
+        The measurement.
+    """
     converter = Converter(ocr=options)
     # Warm the OCR models so the figure reflects steady-state throughput, not model loading.
     tracemalloc.start()
@@ -110,6 +141,11 @@ def measure(workload: str, detail: str, path: Path, options: OcrOptions) -> Meas
 
 
 def main() -> int:
+    """Run every workload and write the performance report.
+
+    Returns:
+        0 on success.
+    """
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--pages", type=int, default=300, help="page count for the large text-layer PDF"
@@ -179,7 +215,7 @@ def main() -> int:
         )
 
         print("Generating a 50-sheet workbook...")
-        from openpyxl import Workbook
+        from openpyxl import Workbook  # noqa: PLC0415  (deferred: build-time fixture dependency)
 
         workbook = root / "fifty_sheets.xlsx"
         wb = Workbook()
@@ -255,7 +291,8 @@ def main() -> int:
         "|---|---|",
         "| Ordinary report, 20 pages, text layer | A few seconds |",
         "| Large report, 300 pages, text layer | Under a minute |",
-        f"| Scanned document, 50 pages | Roughly {50 * ocr_rate / 60:.0f}–{50 * ocr_rate / 30:.0f} minutes |",
+        f"| Scanned document, 50 pages | Roughly {50 * ocr_rate / 60:.0f} to "
+        f"{50 * ocr_rate / 30:.0f} minutes |",
         f"| Scanned document, 500 pages | Roughly {500 * ocr_rate / 60:.0f} minutes |",
         "",
         "Batch conversion is sequential and each file is written as it completes, so a long job "

@@ -1,4 +1,4 @@
-"""Generate the compliance-pack test report from a real test run.
+r"""Generate the compliance-pack test report from a real test run.
 
 Runs the suite, captures the result, and writes `compliance/TEST_REPORT.md`. Generated rather
 than hand-written so the report cannot drift from what the tests actually do.
@@ -82,6 +82,11 @@ SECTIONS = {
 
 
 def main() -> int:
+    """Run the test suite and write the report.
+
+    Returns:
+        0 if every test passed, 1 if any failed, 2 if the counts do not reconcile.
+    """
     print("Running the test suite...")
     completed = subprocess.run(
         # -o addopts= clears the "-q" in pytest.ini, which would otherwise cancel out "-v"
@@ -92,6 +97,7 @@ def main() -> int:
         text=True,
         encoding="utf-8",
         errors="replace",
+        check=False,
     )
     output = completed.stdout + completed.stderr
 
@@ -101,7 +107,6 @@ def main() -> int:
             summary = line.strip().strip("= ")
             break
 
-    passed = len(re.findall(r"PASSED", output)) or len(re.findall(r"\bPASSED\b", output))
     failed = len(re.findall(r"FAILED", output))
 
     per_file: dict[str, tuple[int, int]] = {}
@@ -165,11 +170,14 @@ def main() -> int:
         "",
         "| Evidence | Where |",
         "|---|---|",
-        "| Self-check of the **installed** application | run `MarkItDownGUI.exe --self-check <file>` |",
-        "| Per-user, no-admin installation verified by install/uninstall/reinstall | `COMPLIANCE_PACK.md` §5 |",
+        "| Self-check of the **installed** application "
+        "| run `MarkItDownGUI.exe --self-check <file>` |",
+        "| Per-user, no-admin installation verified by install, uninstall and reinstall "
+        "| `COMPLIANCE_PACK.md` §5 |",
         "| Performance and memory measurements | `PERFORMANCE_REPORT.md` |",
         "| Dependency inventory (57 components) | `SBOM-cyclonedx.json` |",
-        "| No identifying information in source or binaries | `python tools/check_no_identifying_info.py --dist <dir>` |",
+        "| No identifying information in source or binaries "
+        "| `python tools/check_no_identifying_info.py --dist <dir>` |",
         "",
         "## Reproducing",
         "",
