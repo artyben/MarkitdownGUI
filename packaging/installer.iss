@@ -1,5 +1,5 @@
 ; MarkItDown GUI - Inno Setup installer script
-; Specification §10.2 - per-user installation, NO ADMINISTRATOR RIGHTS REQUIRED.
+; Specification §7.2 - per-user installation, no administrator rights required.
 ;
 ; Deliberately minimal system footprint, to keep the security review surface small:
 ;   * installs into the user's own profile (%LOCALAPPDATA%)
@@ -8,10 +8,15 @@
 ;   * no PATH modification
 ;   * registry writes confined to HKCU
 ;
-; Build:  ISCC.exe installer.iss  /DAppVersion=0.1.0  /DSourceDir=<path to PyInstaller output>
+; Built by tools/build_release.py, which supplies AppVersion from the package's own
+; __version__ so that the installer cannot be labelled with a version the product
+; does not carry. Building by hand without /DAppVersion is refused rather than
+; defaulted, for the same reason.
+;
+; Build:  ISCC.exe installer.iss  /DAppVersion=<version>  /DSourceDir=<PyInstaller output>
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #error "AppVersion must be supplied: run tools/build_release.py, or pass /DAppVersion=<version>"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\..\dist\MarkItDownGUI"

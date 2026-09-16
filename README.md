@@ -82,7 +82,7 @@ python tools\convert_folder.py <input> <output_folder>    # headless, for testin
 ```bash
 python -m pytest                                  # full suite
 python -m pytest -m stress                        # hostile-input suite only
-python tools\build_release.py --version 0.2.0     # gated release build
+python tools\build_release.py                     # gated release build
 ```
 
 The release build verifies model hashes, runs the lint, format and type gates, runs the test
@@ -90,8 +90,9 @@ suite, checks the traceability matrix is current, collects licence notices, free
 PyInstaller, self-checks the frozen artefact, compiles the installer, and records the SHA-256.
 If any gate fails, no installer is produced.
 
-Build output defaults to a sibling directory of the project, keeping ~300 MB of regenerable
-artefacts out of the source tree; override with `MDGUI_BUILD_ROOT`.
+Build output defaults to `%LOCALAPPDATA%\MarkItDownGUI\build`, keeping ~480 MB of regenerable
+artefacts out of the source tree and out of any synchronising folder the project sits in;
+override with `MDGUI_BUILD_ROOT`.
 
 ### Before sharing the project
 
@@ -159,7 +160,7 @@ licensed, © Microsoft Corporation.
 
 Two things are deliberately excluded and are regenerated rather than stored:
 
-- **The installer** (~116 MB) exceeds GitHub's 100 MB per-file limit. Build it with
+- **The installer** (~122 MB) exceeds GitHub's 100 MB per-file limit. Build it with
   `python tools\build_release.py`, and attach it to a GitHub Release if it needs distributing.
 - **The OCR models** (~38 MB of ONNX weights) are fetched and hash-verified at build time by
   `python tools\fetch_models.py`. `resources/models/MANIFEST.json` **is** committed, so the

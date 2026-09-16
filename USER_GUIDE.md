@@ -8,7 +8,7 @@ Everything happens on your computer. Your files are never uploaded anywhere.
 
 ## Installing
 
-Run **MarkItDownGUI-0.1.0-Setup.exe** and follow the prompts.
+Run the installer — **MarkItDownGUI-*version*-Setup.exe** — and follow the prompts.
 
 You do not need administrator rights. It installs into your own user profile and takes about
 315 MB. When it finishes, you will find **MarkItDown GUI** in your Start Menu.

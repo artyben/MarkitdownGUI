@@ -1,9 +1,13 @@
-r"""One-command reproducible release build — specification §10.3.
+r"""One-command reproducible release build — specification §7.3.
 
 Runs the full pipeline with the compliance tests as gates. A failure in any gate stops the
 build, so no artefact can be produced from a tree that does not satisfy them.
 
-    python tools\\build_release.py --version 0.1.0
+    python tools\\build_release.py
+
+The version comes from the package's own ``__version__``; ``--version`` only restates it and
+fails if the two disagree. Output goes to ``%LOCALAPPDATA%\MarkItDownGUI\build`` unless
+``MDGUI_BUILD_ROOT`` says otherwise.
 
 Steps:
     1. verify bundled model hashes against the manifest
@@ -22,6 +26,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -30,12 +35,26 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-#: Build output location. Defaults to a sibling of the project so that large, regenerable
-#: artefacts (~300 MB per build) stay out of the source tree — and, in particular, out of any
-#: cloud-synced folder the project may live in. Override with MDGUI_BUILD_ROOT.
-BUILD_ROOT = Path(
-    os.environ.get("MDGUI_BUILD_ROOT") or (PROJECT_ROOT.parent / "markitdown-gui-build")
-)
+
+def _default_build_root() -> Path:
+    """Return the directory to build into when MDGUI_BUILD_ROOT is not set.
+
+    A build produces roughly 480 MB of regenerable artefacts, which must not land in the source
+    tree or in a synchronising folder. A sibling of the project satisfies neither condition when
+    the project itself lives under OneDrive or similar, so the local application-data directory
+    is preferred where one exists.
+
+    Returns:
+        The default build root.
+    """
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        return Path(local_app_data) / "MarkItDownGUI" / "build"
+    return PROJECT_ROOT.parent / "markitdown-gui-build"
+
+
+#: Build output location. Override with MDGUI_BUILD_ROOT.
+BUILD_ROOT = Path(os.environ.get("MDGUI_BUILD_ROOT") or _default_build_root())
 DIST = BUILD_ROOT / "dist"
 WORK = BUILD_ROOT / "work"
 RELEASE = BUILD_ROOT / "release"
@@ -81,10 +100,42 @@ def sha256(path: Path) -> str:
     return digest.hexdigest().upper()
 
 
+def package_version() -> str:
+    """Return the version declared by the package, which is the single source for it.
+
+    Read from the source text rather than by importing, so that the build does not depend on the
+    package being importable in the interpreter running it.
+
+    Returns:
+        The version string.
+
+    Raises:
+        SystemExit: If no version declaration is found.
+    """
+    source = (PROJECT_ROOT / "src" / "markitdown_gui" / "__init__.py").read_text(encoding="utf-8")
+    match = re.search(r'^__version__ = "([^"]+)"', source, re.MULTILINE)
+    if match is None:
+        message = "BUILD FAILED: no __version__ declared in src/markitdown_gui/__init__.py"
+        raise SystemExit(message)
+    return match.group(1)
+
+
 def _parse_args() -> argparse.Namespace:
-    """Parse the command line."""
+    """Parse the command line.
+
+    Raises:
+        SystemExit: If an explicit --version disagrees with the package version.
+    """
+    declared = package_version()
     parser = argparse.ArgumentParser(description="Build a release of MarkItDown GUI.")
-    parser.add_argument("--version", default="0.1.0")
+    parser.add_argument(
+        "--version",
+        default=declared,
+        help=(
+            "optional; must match the package version. Given only to state the expected "
+            "version explicitly, so a stale command line cannot mislabel an artefact."
+        ),
+    )
     parser.add_argument(
         "--skip-tests",
         action="store_true",
@@ -95,7 +146,14 @@ def _parse_args() -> argparse.Namespace:
         action="store_true",
         help="NOT for release builds; skips lint, format and type gates",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.version != declared:
+        message = (
+            f"BUILD FAILED: --version {args.version} disagrees with the package version "
+            f"{declared}. Change src/markitdown_gui/__init__.py, not the command line."
+        )
+        raise SystemExit(message)
+    return args
 
 
 def _run_gates(python: str, *, skip_quality: bool, skip_tests: bool) -> None:

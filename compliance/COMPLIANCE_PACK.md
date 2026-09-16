@@ -1,6 +1,6 @@
 # MarkItDown GUI — Compliance Pack
 
-**Product:** MarkItDown GUI 0.2.0 · **Date:** 16 September 2026
+**Product:** MarkItDown GUI 0.2.1 · **Date:** 16 September 2026
 **Audience:** information security, application approval and compliance reviewers.
 
 This pack states what the application does, what it does not do, and for each claim the evidence
@@ -376,7 +376,7 @@ outside the organisation.
 | Path traversal via image part names when exporting | Output filenames are generated, never derived from document content; folder names sanitised | `test_malicious_image_name_cannot_escape`, `test_docx_with_traversal_image_part_stays_contained` |
 | Malformed PDF, DOCX, PPTX or XLSX crashing the parser | Every parse failure is caught and converted into a typed, presentable error; the batch continues | `test_malformed_files_fail_safely`, `test_one_bad_file_does_not_stop_a_batch`, `test_converter_is_reusable_after_a_failure` |
 | Extension mismatch, such as a PNG named `.pdf` | Content-based type detection; typed failure otherwise | `test_extension_mismatch_does_not_crash` |
-| Resource exhaustion on very large files | Page-count and pixel ceilings; memory measured flat at approximately 620 MB regardless of document length | `test_large_pdf_converts_completely`; `PERFORMANCE_REPORT.md` |
+| Resource exhaustion on very large files | Page-count and pixel ceilings; peak memory measured flat against document length, dominated by the recognition arena allocated once rather than by the document | `test_large_pdf_converts_completely`; `PERFORMANCE_REPORT.md`, which carries the measured figures |
 | Encrypted documents | Detected explicitly and reported as password-protected rather than as damaged | `test_password_protected_pdf_is_identified_as_such`, `test_password_protected_pdf_with_ocr_also_identified`, `test_unencrypted_pdf_is_not_misreported_as_encrypted` |
 | Filenames in unexpected scripts or character sets | Paths handled as text throughout | `test_awkward_filenames_convert_and_write` |
 | Macro or active content in Office files | Never executed. Office files are read as ZIP and XML data. No Office automation, no COM, no macro interpreter is involved. | Architecture; no such dependency is present |
@@ -407,7 +407,7 @@ and has no update mechanism. Its only inputs are files the user explicitly selec
   runs only on the build machine and is the only part of the project permitted to use the network.
   Its output is hash-verified against the pinned manifest.
 
-Released build 0.2.0: installer SHA-256 recorded in `release/BUILD_REPORT-0.2.0.md`.
+Released build 0.2.1: installer SHA-256 recorded in `release/BUILD_REPORT-0.2.1.md`.
 
 ### 9.1 Code signing — outstanding
 

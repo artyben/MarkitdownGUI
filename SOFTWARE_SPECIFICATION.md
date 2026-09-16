@@ -1,6 +1,6 @@
 # MarkItDown GUI — Software Specification
 
-**Document version:** 2.0 · **Date:** 16 September 2026 · **Product version:** 0.2.0
+**Document version:** 2.0 · **Date:** 16 September 2026 · **Product version:** 0.2.1
 
 This document describes what the software does, how it is built, and how it satisfies the
 operating constraints set for it. Sections 1 to 8 describe the product. Section 9 states each
