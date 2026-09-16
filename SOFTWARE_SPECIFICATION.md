@@ -1,75 +1,39 @@
 # MarkItDown GUI — Software Specification
 
-**Document version:** 1.0 · **Date:** 4 August 2026
-**Purpose:** dual-purpose document. It is (a) the summary of the software for corporate security,
-approval and compliance review, and (b) the authoritative build specification for the development
-work.
+**Document version:** 2.0 · **Date:** 16 September 2026 · **Product version:** 0.2.0
+
+This document describes what the software does, how it is built, and how it satisfies the
+operating constraints set for it. Sections 1 to 8 describe the product. Section 9 states each
+operating constraint, the mechanism that satisfies it, and the test that verifies it.
+
+Per-requirement evidence, generated from the test suite, is in `docs/TRACEABILITY.md`. The review
+pack for security and compliance assessment is `compliance/COMPLIANCE_PACK.md`.
 
 ---
-
-# PART A — STATEMENT OF KEY REQUIREMENTS
-
-> These four properties are the defining constraints of this product. Every design decision in
-> this document is subordinate to them. Sections 5, 6 and 7 describe in detail how each is
-> achieved and how it can be independently verified.
-
-### A1 · Fully local operation — no internet connection required or used
-
-The application performs **zero network communication**. It does not upload files, does not call
-any cloud API, does not check for updates, does not send telemetry, and does not download models
-or resources at runtime. All processing occurs on the user's machine using components bundled in
-the installation package.
-
-This is enforced by **four independent controls**: removal of network-capable converters from the
-converter registry; exclusion of their code from the distributed package; a process-wide runtime
-egress block; and pre-bundling of all machine-learning models at build time so that nothing is
-ever fetched. See §5.
-
-### A2 · No transfer, duplication or retention of user file content
-
-User documents are read once, processed in memory, and written only to the output folder the user
-explicitly selects. The application does not copy source files, does not cache content, does not
-maintain a recent-files list, and leaves its own installation directory byte-for-byte unchanged by
-use. Temporary files are created only where a format demands it, are confined to a per-run
-directory, and are deleted deterministically including on error or crash. See §6.
-
-### A3 · No logging of file names, paths or content
-
-Diagnostic logging is disabled by default. When explicitly enabled by a user for troubleshooting,
-it records only event types, error classes and durations — **never file names, file paths, or any
-document content**. This is enforced by an automated test that fails the build if any log record
-contains path-like or filename-like data. See §7.
-
-### A4 · Standalone, single-package, non-administrator installation
-
-The product is delivered as **one `.exe` installer** containing every component required to run,
-including the Python runtime, all libraries, and all OCR models. It installs to the user's own
-profile (`%LOCALAPPDATA%`), requires **no administrator rights**, installs no service, driver or
-system component, and writes no registry keys outside `HKEY_CURRENT_USER`. See §9.
-
-### Outstanding item — code signing
-
-At the time of writing, the release artefacts are **unsigned**. Code signing and/or application
-allow-listing is under discussion with the security team and will be folded in when a certificate
-or allow-listing route is confirmed. This is tracked as the primary deployment risk. See §12.
-
----
-
-# PART B — SOFTWARE SPECIFICATION
 
 ## 1. Product overview
 
-**MarkItDown GUI** is a Windows desktop application that converts business documents into Markdown
-for ingestion by AI tooling (Microsoft Copilot and similar). It is a graphical wrapper around
-**MarkItDown**, an open-source document-conversion library published by Microsoft under the MIT
-licence, extended with an offline OCR capability for scanned documents and images.
+MarkItDown GUI is a Windows desktop application that converts business documents into Markdown for
+ingestion by AI tooling. It is a graphical wrapper around MarkItDown, an open-source
+document-conversion library published by Microsoft under the MIT licence, extended with an offline
+OCR capability for scanned documents and images.
 
-**Business justification.** Corporate AI tooling struggles to ingest large and complex documents,
-particularly PDFs. MarkItDown solves this, but upstream is a command-line tool distributed as
-source, which is not deployable to a general user base under restrictive corporate environment policies. This
-product packages equivalent functionality as an approved, installable, offline desktop application.
+Corporate AI tooling handles large and complex documents poorly, particularly PDFs. MarkItDown
+addresses this, but upstream it is a command-line tool distributed as source, which cannot be
+deployed to a general user base under restrictive environment policies. This product packages
+equivalent functionality as an installable, offline desktop application.
 
-**Users:** general business users. No technical knowledge assumed.
+**Users:** general business users. No technical knowledge is assumed.
+
+**Operating constraints.** The product was specified to satisfy four constraints, which determined
+the design throughout and are evidenced in §9:
+
+| | Constraint |
+|---|---|
+| **A1** | Fully local operation. No network communication of any kind. |
+| **A2** | No transfer, duplication or retention of user file content. |
+| **A3** | No logging of file names, paths or content. |
+| **A4** | Standalone, single-package installation without administrator rights. |
 
 ---
 
@@ -81,7 +45,7 @@ product packages equivalent functionality as an approved, installable, offline d
 |---|---|---|
 | PDF | `.pdf` | Text-layer extraction; OCR for scanned pages and embedded images |
 | Word | `.docx` | Text, headings, lists, tables; embedded images via OCR |
-| PowerPoint | `.pptx` | Slide text, grouped shapes, **charts as data tables**, speaker notes; images via OCR |
+| PowerPoint | `.pptx` | Slide text, grouped shapes, charts as data tables, speaker notes; images via OCR |
 | Excel | `.xlsx`, `.xls` | All sheets as Markdown tables |
 | Outlook message | `.msg` | Headers and body |
 | EPub | `.epub` | Chapter text |
@@ -89,7 +53,7 @@ product packages equivalent functionality as an approved, installable, offline d
 | Notebook | `.ipynb` | Cells and outputs |
 | Tabular / text | `.csv`, `.json`, `.txt`, `.md` | Direct conversion |
 | Archive | `.zip` | Recursed; each supported member converted |
-| Images | `.png`, `.jpg`, `.jpeg`, `.tiff`, `.bmp`, `.gif` | **OCR text and table recognition** (see §2.4) |
+| Images | `.png`, `.jpg`, `.jpeg`, `.tiff`, `.bmp`, `.gif` | OCR text and table recognition (§2.4) |
 
 ### 2.2 Output
 
@@ -97,415 +61,130 @@ One Markdown file per input, named `<originalfilename>.md`, written to a user-se
 folder. A collision policy (prompt / overwrite / auto-rename) is applied when a file of that name
 already exists.
 
-**Optionally**, a sidecar folder `<originalfilename>_images/` beside it, containing the document's
+Optionally, a sidecar folder `<originalfilename>_images/` beside it, containing the document's
 figures as image files with references inserted at the corresponding points in the Markdown. This
 is off by default and is described in §2.5.
 
-### 2.3 Deliberately excluded functionality
+### 2.3 Excluded functionality
 
-The following upstream capabilities are **removed from the build** because they conflict with
-requirement A1 or A2. They are not disabled by configuration — the code is absent from the
-distributed package.
+The following upstream capabilities are removed from the build because they conflict with
+constraint A1 or A2. They are not disabled by configuration; the code is absent from the
+distributed package (§9.1.2).
 
 | Removed | Reason |
 |---|---|
 | YouTube transcript converter | Retrieves content from `youtube.com` |
 | Wikipedia converter | Retrieves content from `wikipedia.org` |
 | Bing search-results converter | Retrieves content from `bing.com` |
-| Azure Document Intelligence converter | **Uploads the user's document to a Microsoft Azure endpoint** |
-| Azure Content Understanding converter | **Uploads the user's document to a Microsoft Azure endpoint** |
+| Azure Document Intelligence converter | Uploads the user's document to a Microsoft Azure endpoint |
+| Azure Content Understanding converter | Uploads the user's document to a Microsoft Azure endpoint |
 | LLM image captioning | Transmits images to an external OpenAI-compatible API |
 | Audio files (all handling) | See §2.4 |
 | EXIF metadata extraction | See §2.4 |
 
-## 2.4 Scope change: EXIF metadata and audio files
+### 2.4 Scope decision: EXIF metadata and audio files
 
-*Recorded 4 August 2026, during Phase 1 build verification. This supersedes the original scope,
-which listed image and audio metadata as supported.*
+Recorded 4 August 2026, during Phase 1 build verification. This supersedes the original scope,
+which listed image and audio metadata as supported.
 
 **Finding.** MarkItDown does not extract EXIF metadata itself. Both its image and audio converters
-delegate to **ExifTool, an external binary invoked as a subprocess**. Where no ExifTool path is
-supplied the metadata call returns empty and the converter yields an essentially empty document.
-Audio transcription is separately unavailable to us (§2.3). An audio converter with neither
-capability would therefore produce empty output while appearing to succeed.
+delegate to ExifTool, an external binary invoked as a subprocess. Where no ExifTool path is
+supplied, the metadata call returns empty and the converter yields an essentially empty document.
+Audio transcription is separately unavailable (§2.3). An audio converter with neither capability
+would produce empty output while appearing to succeed.
 
-**Decision.** ExifTool is **not bundled**, and audio files are **not supported**. Three reasons:
+**Decision.** ExifTool is not bundled, and audio files are not supported. Three reasons:
 
-1. **Licensing.** ExifTool is distributed under the Perl licence — Artistic *or* **GPL-1.0+**.
-   Bundling it would introduce the only copyleft component in the product and undermine the clean
-   licence position established in §4.
+1. **Licensing.** ExifTool is distributed under the Perl licence — Artistic or GPL-1.0+. Bundling
+   it would introduce the only copyleft component in the product and change the licence position
+   established in §6.
 2. **Security.** It is an external native binary and a large Perl codebase with a documented
-   history of remote-code-execution vulnerabilities — upstream MarkItDown explicitly checks the
-   installed version against **CVE-2021-22204**. Shipping it would add materially to the attack
-   surface for very little benefit.
-3. **Value.** For the purpose of this product — preparing documents for AI ingestion — EXIF
-   metadata (camera model, GPS, timestamps) has negligible value, whereas **OCR extracts the
-   actual content of an image**, which is what matters. Images remain fully supported and are in
-   fact better served than the original design proposed.
+   history of remote-code-execution vulnerabilities; upstream MarkItDown checks the installed
+   version against CVE-2021-22204. Shipping it would add to the attack surface for limited benefit.
+3. **Value.** For preparing documents for AI ingestion, EXIF metadata (camera model, GPS,
+   timestamps) has low value, whereas OCR extracts the content of the image itself.
 
-**Net effect on users:** images gain OCR text and table extraction but no longer report camera
-metadata; audio files are reported as an unsupported format with a clear message, rather than
-silently producing an empty file. Deliberately excluding a capability that cannot work correctly
-is preferable to shipping one that fails quietly.
+**Effect on users:** images gain OCR text and table extraction but do not report camera metadata.
+Audio files are reported as an unsupported format with a clear message rather than producing an
+empty file. Verified by `tests/test_conversion.py::test_audio_is_reported_as_unsupported`.
 
-## 2.5 Image export
+### 2.5 Image export
 
-*Added in 0.2.0.*
-
-Images are handled in one of three mutually exclusive modes, chosen in the interface:
+Added in 0.2.0. Images are handled in one of three mutually exclusive modes, chosen in the
+interface:
 
 | Mode | Behaviour |
 |---|---|
-| **Replace with a placeholder** *(default)* | Payloads are read (so they can be OCR'd) then dropped, leaving a short marker. Smallest output. |
-| **Keep inline in the Markdown** | Base64 payloads remain in the `.md`. Faithful but large — a deck of screenshots can reach tens of MB. |
-| **Export to a folder alongside** | Images are written to `<name>_images/` beside the Markdown and referenced from it. |
+| Replace with a placeholder *(default)* | Payloads are read, so they can be recognised, then dropped, leaving a short marker. Smallest output. |
+| Keep inline in the Markdown | Base64 payloads remain in the `.md`. Faithful but large: a deck of screenshots can reach tens of MB. |
+| Export to a folder alongside | Images are written to `<name>_images/` beside the Markdown and referenced from it. |
 
 Two sub-options apply to export only, both off by default:
 
-- **Also export whole scanned pages as images** — a full-page image for each scanned page. Off by
-  default because a 500-page scan would produce roughly 1.5 GB. Where a page is exported, its
-  individual regions are not: a scanned page *is* the figure, and exporting both would duplicate
-  the same content under two names.
-- **Also detect and export vector diagrams (experimental)** — see §2.5.2.
+- **Also export whole scanned pages as images.** A full-page image for each scanned page. Off by
+  default because a 500-page scan produces roughly 1.5 GB. Where a page is exported its individual
+  regions are not, because a scanned page is itself the figure and exporting both would write the
+  same content twice.
+- **Also detect and export vector diagrams (experimental).** See §2.5.2.
 
-### 2.5.1 Why this exists
+#### 2.5.1 Purpose
 
-§9.3 explains that diagram *structure* cannot be recovered without a generative model that would
-invent relationships. Exporting the figure as an image sidesteps the problem: the diagram is
-handed over intact and a multimodal tool can look at it directly. **Nothing is inferred and
-nothing is generated** — the guarantee in §9.3 is unaffected.
+§4.3 records that diagram structure cannot be recovered without a generative model that would
+infer relationships. Exporting the figure as an image avoids that problem: the diagram is passed
+through intact and a multimodal tool can read it directly. Nothing is inferred and nothing is
+generated, so the guarantee in §4.3 is unaffected.
 
-The image reference and the OCR text block are complementary and both are emitted: the text makes
-the figure searchable for a text-only pipeline, the file lets a multimodal one see it.
+The image reference and the OCR text block are complementary and both are emitted. The text makes
+the figure searchable for a text-only pipeline; the file allows a multimodal one to read it.
 
-### 2.5.2 Sources, and how figures are obtained
+#### 2.5.2 Sources, and how figures are obtained
 
 | Source | Method |
 |---|---|
-| Embedded pictures in DOCX, PPTX, XLSX, EPub, HTML | Original bytes written unchanged, preserving format. Re-encoding a JPEG as PNG would be both lossy and larger. |
+| Embedded pictures in DOCX, PPTX, XLSX, EPub, HTML | Original bytes written unchanged, preserving format. Re-encoding a JPEG as PNG would be lossy and larger. |
 | Figure regions in PDFs | The page is rendered and the figure's area cropped from it. |
 | Standalone image files | The source file's own bytes. |
 | Vector diagrams *(experimental)* | Clusters of vector primitives, cropped from the rendered page. |
 
-**PDF figures are cropped from the rendered page rather than extracted as embedded objects.** The
-crop is what a reader actually sees — correct scale, rotation, clipping and any overlaid
-annotation — and it reuses the render already performed for OCR. Extracting the original object
-is more faithful in resolution but far fiddlier (colour spaces, stencil masks, CMYK) and often
-yields tiles rather than a recognisable figure. The trade-off is that a high-resolution photograph
-is captured at the 300 dpi render rather than natively; acceptable, since the purpose is AI
-ingestion rather than archival reproduction.
+PDF figures are cropped from the rendered page rather than extracted as embedded objects. The crop
+reproduces what a reader sees, with correct scale, rotation, clipping and any overlaid annotation,
+and it reuses the render already performed for OCR. Extracting the original object is more faithful
+in resolution but requires handling colour spaces, stencil masks and CMYK, and frequently yields
+tiles rather than a recognisable figure. The trade-off is that a high-resolution photograph is
+captured at the 300 dpi render rather than natively, which is acceptable for AI ingestion rather
+than archival reproduction.
 
-**Vector diagrams** are experimental because `page.images` finds only raster objects — a flowchart
-exported from PowerPoint contains none — so regions are inferred by clustering the page's
+Vector diagram detection is experimental because `page.images` finds only raster objects — a
+flowchart exported from PowerPoint contains none — so regions are inferred by clustering the page's
 rectangles, lines and curves. Page borders, table rules and header underlines can produce false
-positives, which is why it is off by default and labelled experimental in the interface.
+positives, which is why the option is off by default and labelled experimental in the interface.
 
-### 2.5.3 Constraints on what is written
+#### 2.5.3 Constraints on what is written
 
-- **Filenames are generated (`p004-fig01.png`, `img007.jpg`) and never derived from names inside
-  the document.** A crafted DOCX can contain an image part called `../../../evil.png`; generating
-  names removes that path-traversal class entirely rather than attempting to sanitise it. The
-  sidecar folder name is derived from the document's filename and is sanitised for the same reason.
-- **Identical images are written once** and referenced many times, so a logo repeated across fifty
+- Filenames are generated (`p004-fig01.png`, `img007.jpg`) and never derived from names inside the
+  document. A crafted DOCX can contain an image part called `../../../evil.png`; generating names
+  removes that path-traversal class rather than attempting to sanitise it. The sidecar folder name
+  is derived from the document's filename and is sanitised for the same reason.
+- Identical images are written once and referenced many times, so a logo repeated across fifty
   slides produces one file.
-- **Undersized and near-uniform images are skipped** — bullets, rules and spacer graphics.
-- **A per-document cap** guards against pathological files.
-- **The folder is created only if an image is actually written**, so documents without figures
-  leave no empty directories.
-- References are **relative and URL-encoded**, so the Markdown and its images work as a pair
-  wherever they are moved, including with spaces in the document name.
+- Undersized and near-uniform images are skipped: bullets, rules and spacer graphics.
+- A per-document cap limits pathological files.
+- The folder is created only if an image is actually written, so documents without figures leave no
+  empty directories.
+- References are relative and URL-encoded, so the Markdown and its images work as a pair wherever
+  they are moved, including with spaces in the document name.
 
-All writing is confined to `engine/images.py`, the only module in the application that writes
-image data — which makes "where can document content be written?" a single-file audit.
+All writing is confined to `engine/images.py`, the only module in the application that writes image
+data, so the set of locations that can receive document content is established by reading one file.
 
----
-
-## 3. Architecture
-
-Three layers with a strict one-way dependency: **GUI → Engine → Libraries**. The engine has no
-knowledge of the GUI and is fully testable headlessly. This separation exists specifically so that
-the security-relevant behaviour (A1–A3) lives in one auditable layer.
-
-```
-markitdown_gui/
-├── engine/                     # No GUI imports. Fully headless-testable.
-│   ├── egress_guard.py         # A1 — process-wide network block
-│   ├── registry.py             # A1 — builds the pruned converter set
-│   ├── converter.py            # Orchestration; convert(path) -> Result
-│   ├── coverage.py             # Per-page text-layer coverage analysis
-│   ├── ocr/
-│   │   ├── engine.py           # RapidOCR wrapper, local model paths
-│   │   ├── raster.py           # pypdfium2 page rendering
-│   │   ├── tables.py           # Table-structure recognition
-│   │   └── merge.py            # OCR ⇄ MarkItDown merge logic
-│   ├── tempspace.py            # A2 — per-run temp dir, guaranteed teardown
-│   ├── safelog.py              # A3 — sanitising logger
-│   └── errors.py               # Typed, user-presentable failures
-├── gui/
-│   ├── app.py                  # Main window: panes, controls, progress, worker thread
-│   ├── state.py                # UI lock/unlock state machine
-│   └── settings.py             # Persisted preferences (no file history)
-├── resources/
-│   ├── models/                 # Pre-bundled OCR models (A1)
-│   └── licences/               # Third-party licence texts
-├── tests/
-└── packaging/
-    ├── markitdown_gui.spec     # PyInstaller
-    └── installer.iss           # Inno Setup
-```
+Verified by 23 tests in `tests/test_image_export.py`; see requirements F3.1 to F3.3 in
+`docs/TRACEABILITY.md`.
 
 ---
 
-## 4. Third-party components and licensing
+## 3. Application design
 
-### 4.1 Summary position
-
-Every component is under a **permissive licence** (MIT, BSD, Apache-2.0, PSF or equivalent).
-There is **no strong copyleft obligation on the distributed application**. Two components warrant
-explicit explanation and are addressed in §4.4.
-
-Obligations we discharge: retention of copyright and licence notices for all bundled components,
-shipped in `resources/licences/` and surfaced in the application's **About → Licences** dialog.
-
-### 4.2 Primary components
-
-| Component | Version | Licence | Role |
-|---|---|---|---|
-| **MarkItDown** | pinned at build | **MIT** © Microsoft Corporation | Core conversion library |
-| **RapidOCR** | pinned at build | **Apache-2.0** | OCR engine |
-| **PP-OCR models** (detection, recognition, classification) | pinned | **Apache-2.0** | OCR model weights, pre-bundled |
-| **Table-structure model** | pinned | **Apache-2.0** | Image-table → Markdown table |
-| **Python** | 3.12.x | **PSF License** | Runtime, redistributed |
-| **Tcl/Tk** (via Tkinter) | bundled with Python | **BSD-style (Tcl/Tk licence)** | GUI toolkit |
-
-### 4.3 Dependency inventory
-
-Expected licences below. **All are verified automatically at build time** by SBOM generation
-(§10.3); the generated CycloneDX SBOM, not this table, is the authoritative record supplied to
-compliance.
-
-| Package | Expected licence | Purpose |
-|---|---|---|
-| beautifulsoup4 | MIT | HTML parsing |
-| markdownify | MIT | HTML → Markdown |
-| charset-normalizer | MIT | Encoding detection |
-| defusedxml | PSF-2.0 | **Hardened XML parsing (see §11)** |
-| magika | Apache-2.0 | File-type detection |
-| pdfminer.six | MIT | PDF text extraction |
-| pdfplumber | MIT | PDF text/layout/regions |
-| mammoth | BSD-2-Clause | DOCX conversion |
-| lxml | BSD-3-Clause | XML/HTML processing |
-| python-pptx | MIT | PPTX parsing |
-| pandas | BSD-3-Clause | Spreadsheet tabulation |
-| openpyxl | MIT | XLSX reading |
-| xlrd | BSD-3-Clause | Legacy XLS reading |
-| olefile | BSD-2-Clause | Outlook `.msg` parsing |
-| pypdfium2 | Apache-2.0 / BSD-3-Clause | PDF page rasterisation |
-| PDFium (bundled in above) | BSD-3-Clause | Rendering engine |
-| onnxruntime | MIT | ML inference (Magika + OCR) |
-| opencv-python | Apache-2.0 | Image pre-processing |
-| Pillow | MIT-CMU (HPND) | Image handling |
-| numpy | BSD-3-Clause | Numerics |
-| shapely | BSD-3-Clause | OCR geometry |
-| pyclipper | MIT (Clipper: Boost Software License) | OCR polygon clipping |
-| PyYAML | MIT | OCR configuration |
-| omegaconf | BSD-3-Clause | OCR configuration |
-| tqdm | MPL-2.0 / MIT dual | Progress (library-internal) |
-| colorlog, six | MIT | Utility |
-| requests | Apache-2.0 | Present as a transitive dependency; **neutralised, see §5.4** |
-
-### 4.4 Two items reviewers should expect to see raised
-
-**PyInstaller — GPL-2.0 *with* the bootloader exception.** PyInstaller is a *build tool*; it is not
-redistributed as part of the product. The only PyInstaller-authored code that ships inside our
-executable is the bootloader, which carries an explicit exception permitting distribution of
-applications under any licence, including proprietary and closed-source. This is the standard,
-intended, and widely-relied-upon use of the tool. **No copyleft obligation attaches to our
-application code.**
-
-**tqdm — dual MPL-2.0 / MIT.** MPL-2.0 is *file-level* weak copyleft: obligations attach only to
-modified MPL files. We redistribute tqdm unmodified, so the sole obligation is notice retention,
-which we satisfy. It may alternatively be taken under MIT.
-
-*(For completeness: Inno Setup, used to build the installer, is under a modified-BSD licence and
-likewise is a build tool, not a redistributed component.)*
-
-### 4.5 Licences explicitly avoided
-
-**PyMuPDF / `fitz` is prohibited in this project.** It is the most common PDF-rasterisation library
-and is licensed **AGPL-3.0**, which imposes source-disclosure obligations incompatible with
-distributing an internal corporate application. `pypdfium2` (Apache-2.0/BSD-3) is used instead.
-Likewise **Surya OCR** (GPL-3.0 with a separate commercial licence) was evaluated and rejected on
-licensing grounds despite strong technical performance.
-
----
-
-## 5. How fully-local operation is achieved (Requirement A1)
-
-Four independent, individually-verifiable controls. Any one alone would be a meaningful measure;
-together they mean no single failure or oversight results in network activity.
-
-### 5.1 Control 1 — Converter registry pruning
-
-MarkItDown normally auto-registers all 20 of its converters, including the six network-capable ones
-listed in §2.3. Our engine **does not call the default registration path**. `engine/registry.py`
-constructs a `MarkItDown` instance with `enable_builtins=False` and explicitly registers only the
-approved offline converters, by name, from a hard-coded allow-list.
-
-*Consequence:* even if a network-capable converter's code were present, it could never be selected
-to handle a file.
-
-### 5.2 Control 2 — Code excluded from the package
-
-The PyInstaller specification lists the modules backing the excluded converters — the YouTube,
-Wikipedia, Bing, and both Azure converters — plus the `azure-*` and `youtube-transcript-api`
-distributions, as **explicit build exclusions**. They are not installed into the build environment
-and are not present in the shipped package.
-
-*Consequence:* the capability does not exist on disk. This is verifiable by inspecting the
-installed application directory.
-
-### 5.3 Control 3 — Runtime egress block
-
-At process start, before any converter is constructed, `engine/egress_guard.py` installs a
-process-wide guard at the Python socket layer that causes any attempt to open an outbound
-connection to raise an exception. It is installed unconditionally and there is no user-accessible
-setting to disable it.
-
-*Consequence:* a network call from any component — including one introduced by a future dependency
-update — fails immediately and loudly rather than silently succeeding.
-
-### 5.4 Control 4 — All models pre-bundled at build time
-
-RapidOCR, by default, **downloads its model files from the internet on first use**. This is
-incompatible with A1 and is called out here deliberately rather than left for a reviewer to
-discover.
-
-Our mitigation: the models are downloaded **once, at build time, on the build machine**, verified
-against pinned SHA-256 hashes, embedded in `resources/models/`, and the OCR engine is configured
-with absolute local paths to them. The download code path is never reachable at runtime, and
-Control 3 would block it if it were.
-
-The same principle applies to Magika, whose model ships inside its own package.
-
-### 5.5 Verification evidence
-
-- **Static:** directory listing of the installed application showing the absence of excluded modules.
-- **Dynamic:** a full conversion run over the complete test corpus, with OCR enabled, captured
-  under Wireshark and Sysinternals TCPView, evidencing **zero outbound connections**.
-- **Negative test:** an automated test asserting that a deliberate outbound connection attempt
-  from within the application process raises.
-
-All three are included in the compliance pack.
-
----
-
-## 6. How no-duplication and no-retention are achieved (Requirement A2)
-
-### 6.1 Data flow
-
-```
-User file (read-only)  →  memory  →  Markdown  →  user-selected output folder
-```
-
-There is no other destination. The application never writes into its own installation directory,
-never writes to a shared or network location, and never transmits data.
-
-### 6.2 Specific guarantees
-
-| Guarantee | Implementation |
-|---|---|
-| **Source files are never modified** | Opened read-only. No write handle is ever obtained on an input file. |
-| **Source files are never copied** | Content is streamed into memory. No copy is made to any staging area. |
-| **No content cache** | Converted Markdown exists in memory and in the output file only. Nothing is written to `%APPDATA%`, `%TEMP%` or the install directory for caching purposes. |
-| **No recent-files list** | Explicitly not implemented. The persisted settings file stores only window geometry, OCR mode, and the last output folder path — see §6.4. |
-| **No thumbnails or previews on disk** | The preview pane renders from memory. |
-| **Install directory unchanged by use** | Nothing in the application writes to its own directory. Verified by SHA-256 manifest comparison before and after heavy use. |
-| **No crash dumps containing document data** | Faulthandler and crash-dump generation disabled in the packaged build. |
-
-### 6.3 Temporary file handling
-
-Three operations cannot be performed purely in memory: ZIP recursion, some `.msg` extraction paths,
-and OCR page rasterisation for very large PDFs where holding all page images in memory is
-impractical.
-
-For these:
-
-- A single temp directory is created per conversion run beneath the user's own `%TEMP%`, with a
-  randomised name and default per-user ACLs.
-- It is removed in a `finally` block, so teardown occurs on success, on handled error, and on
-  unhandled exception alike.
-- A process-exit handler and a startup sweep remove any directory orphaned by a hard kill
-  (task-manager termination, power loss).
-- Files within are overwritten-on-close where the platform permits.
-- **No temporary file is ever created outside this directory**, and none is created in the
-  installation directory or the output directory.
-
-### 6.4 The settings file
-
-`%APPDATA%\MarkItDownGUI\settings.json` persists exactly: window size and position, OCR
-enabled/mode/marking flags, and the output folder path. **It contains no input file names, no input
-paths, and no document content.** The output folder path is a directory the user deliberately
-chose; it is stored so they need not re-select it each session, and it can be cleared from the UI.
-
-### 6.4a Exported image files
-
-When image export is enabled (§2.5), image files are written **into a sidecar folder inside the
-output folder the user selected, and nowhere else**. This is the same category as §6.5 below —
-source content reaching the user's chosen destination by their explicit instruction — but it is
-called out separately because it is more visible and a reviewer will notice it.
-
-Specifically, and asserted by test:
-
-- images are written only beneath `<output folder>/<document>_images/`;
-- nothing is written to the input folder, the installation directory, `%APPDATA%`, or `%TEMP%`
-  beyond the existing per-run scratch space;
-- the feature is **off by default** and does nothing unless the user selects it;
-- image filenames and paths are never logged, as with every other file identity (§7).
-
-### 6.5 A note on embedded images in output
-
-Where a source document contains embedded images, MarkItDown may render them into the Markdown as
-base64-encoded data. That content therefore exists in the **output file**, in the folder the user
-chose. This is intended behaviour and is not retention by the application — but it is stated here
-so the data-handling picture is complete. A setting allows images to be replaced with placeholders
-where a smaller, text-only output is preferred.
-
----
-
-## 7. How the no-logging requirement is achieved (Requirement A3)
-
-### 7.1 Policy
-
-**No file name, file path, or document content is written to any log, ever — regardless of log
-level, and regardless of whether logging is enabled.**
-
-### 7.2 Implementation
-
-- Logging is **off by default**. The application produces no log file unless a user explicitly
-  enables diagnostics in settings.
-- When enabled, all records pass through the sanitising filter in `engine/safelog.py`, which
-  rejects or redacts any record containing path-like or filename-like content before it reaches a
-  handler.
-- Errors are reported to the user **in the GUI**, where naming the failing file is necessary and
-  appropriate. That information is presented on screen; it is not persisted.
-- Exception tracebacks are scrubbed of file-path arguments before being surfaced or written.
-- Third-party library logging is captured and routed through the same filter, so a chatty
-  dependency cannot bypass the policy.
-- Log files, when enabled, are size-capped, rotated, and written only beneath `%APPDATA%`.
-
-### 7.3 Enforcement
-
-An automated test converts the full test corpus — using files with deliberately distinctive names
-and content — with diagnostics forced on at maximum verbosity, then asserts that **no log record
-contains any of those names, paths, or content strings**. This test is part of the build; failure
-blocks the release.
-
----
-
-## 8. Application design
-
-### 8.1 Window layout
+### 3.1 Window layout
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
@@ -543,53 +222,56 @@ blocks the release.
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
-**Drag-and-drop is not implemented.** Tkinter has no native drag-and-drop; supporting it requires
-`tkinterdnd2`, which bundles its own Tcl extension binary and would add a third-party component
-to the SBOM plus a packaging complication. Files and folders are added through the **Add files…**
-and **Add folder…** buttons instead. This can be revisited if it proves a real friction point.
+Drag-and-drop is not implemented. Tkinter has no native drag-and-drop; supporting it requires
+`tkinterdnd2`, which bundles its own Tcl extension binary and would add a third-party component to
+the SBOM as well as a packaging step. Files and folders are added through the **Add files…** and
+**Add folder…** buttons. This can be revisited if it proves a friction point in use.
 
-### 8.1a Pre-conversion transparency
+### 3.2 Pre-conversion transparency
 
-Before anything is converted, the user is told what will happen:
+Before anything is converted, the user is shown what will happen.
 
-* **What will and will not convert.** A selected folder is scanned and *every* file is listed —
-  convertible ones as `Pending`, the rest as `Skipped` with the reason (`Audio files are not
-  supported.`, `.vsdx is not a supported file type.`, `The file is empty.`). Unsupported files are
-  shown rather than silently omitted, so a folder that half-converts holds no surprises.
-* **How long it will take.** An estimate is displayed as soon as files are added and recalculated
-  whenever an option changes. Because OCR dominates runtime and only inspection reveals whether a
-  page needs it, PDFs are **sampled** — up to five pages spread through the document — and the
-  result extrapolated. Sampling costs a fraction of a second and turns a guess into a reasonable
-  prediction. Estimation runs on a background thread so a large folder never freezes the window.
+**What will and will not convert.** A selected folder is scanned and every file is listed:
+convertible ones as `Pending`, the rest as `Skipped` with the reason (`Audio files are not
+supported.`, `.vsdx is not a supported file type.`, `The file is empty.`). Unsupported files are
+shown rather than omitted, so the outcome of a partially convertible folder is known in advance.
 
-Estimates are phrased approximately ("about 4 minutes") because they are predictions, not
-promises, and are superseded by measured progress once a run begins.
+**How long it will take.** An estimate is displayed as soon as files are added and recalculated
+whenever an option changes. Because OCR dominates runtime, and only inspection reveals whether a
+page needs it, PDFs are sampled — up to five pages spread through the document — and the result
+extrapolated. Sampling costs a fraction of a second. Estimation runs on a background thread, so a
+large folder does not block the window.
 
-### 8.2 Progress bars
+Estimates are phrased approximately ("about 4 minutes") because they are predictions, and are
+superseded by measured progress once a run begins.
 
-Two bars, stacked along the bottom of the window. Reports:
+Verified by twelve tests; see requirement F4.1 in `docs/TRACEABILITY.md`.
 
-- **Determinate page-level progress** within the current document — page *n* of *N* — since page
-  count is known ahead of time for PDF, PPTX and DOCX. For formats without a meaningful page
-  concept, progress falls back to stage-level (parse → convert → OCR → write).
+### 3.3 Progress reporting
+
+Two bars, stacked along the bottom of the window.
+
+- **Page-level progress within the current document** — page *n* of *N* — since page count is known
+  ahead of time for PDF, PPTX and DOCX. For formats without a meaningful page concept, progress
+  falls back to stage level (parse → convert → OCR → write).
 - **A second bar for batch position** — file *i* of *j* — shown only when more than one file is
-  queued, so single-file conversion is not cluttered by a bar that would only ever read 0% or
-  100%.
-- **Remaining-time estimate**, derived from a rolling average of completed pages. Shown only once
-  enough pages have completed for the estimate to be meaningful, so it does not display a wild
-  figure at the start of a long OCR job.
-- **A working Cancel**, which stops at the next page boundary and tears down the temp directory.
+  queued, so single-file conversion does not display a bar that would only ever read 0% or 100%.
+- **A remaining-time estimate**, derived from a rolling average of completed pages, shown once
+  enough pages have completed for it to be meaningful.
+- **Cancel**, which stops at the next page boundary and tears down the temporary directory.
 
-**Queued, independent conversion.** Each file is converted and **written to the output folder as
-it completes**, in queue order, rather than being buffered until the batch finishes. A
-cancellation therefore discards only the file in progress and those not yet started: every
-completed output is already on disk and is kept. Remaining files are marked `Cancelled` in the
-queue so it is clear what was and was not done. A single file failing never aborts the batch.
+**Queued, independent conversion.** Each file is converted and written to the output folder as it
+completes, in queue order, rather than being buffered until the batch finishes. A cancellation
+therefore discards only the file in progress and those not yet started; every completed output is
+already on disk and is kept. Remaining files are marked `Cancelled` in the queue. A single file
+failing does not abort the batch.
 
-Conversion runs on a worker thread with OCR dispatched to a process pool; the UI thread is never
-blocked and the window remains responsive and movable throughout.
+Conversion runs on a worker thread with OCR dispatched to a process pool, so the UI thread is not
+blocked and the window remains responsive throughout.
 
-### 8.3 UI locking during processing
+Verified by nine tests; see requirements F4.3 and F4.4 in `docs/TRACEABILITY.md`.
+
+### 3.4 Interface locking during processing
 
 On **Convert**, the interface enters a locked state. The following become disabled and visibly
 greyed:
@@ -600,65 +282,73 @@ greyed:
 - OCR controls — enable checkbox, Auto/Force mode, table recognition, marking, keep-images
 - Collision policy selector
 
-The following remain **active**: Cancel, the preview pane (scrollable, and updating live as each
-file completes), window move/resize/minimise, and the queue list in read-only form so per-file
+The following remain active: Cancel, the preview pane (scrollable, and updating as each file
+completes), window move, resize and minimise, and the queue list in read-only form so per-file
 status can be watched.
 
-The lock is released when the run completes, fails, or is cancelled. It is implemented as a single
-explicit state machine in `gui/state.py` with states `IDLE → RUNNING → CANCELLING → IDLE`, rather
-than as scattered per-widget enable/disable calls, so that no control can be missed and no error
-path can leave the UI stuck. Closing the window during a run prompts for confirmation and performs
-a clean cancel.
+The lock is released when the run completes, fails, or is cancelled. It is implemented as a state
+machine in `gui/state.py` with states `IDLE → RUNNING → CANCELLING → IDLE`, rather than as
+per-widget enable and disable calls at each call site, so no control can be missed and no error
+path can leave the interface locked. Closing the window during a run prompts for confirmation and
+performs a clean cancel.
 
-### 8.4 Error presentation
+Verified by `tests/test_gui.py::test_conversion_locks_the_interface_then_releases_it`.
+
+### 3.5 Error presentation
 
 Failures are typed and reported per file, in the queue and in a detail panel, in plain language:
 unsupported format; password-protected; corrupt or unreadable; PDF has no extractable text and OCR
-is disabled; output folder not writable; out of memory on a very large file. A failure of one file
-never aborts the batch.
+is disabled; output folder not writable; out of memory on a very large file.
+
+Error objects carry two forms of their message: a generic form used wherever the text may reach a
+log, and a specific form used for display. This is how a filename can be named on screen without
+the same string becoming loggable (§9.3).
+
+Verified by eight tests; see requirement F1.2 in `docs/TRACEABILITY.md`.
 
 ---
 
-## 9. Processing pipeline
+## 4. Processing pipeline
 
-### 9.1 Standard conversion
+### 4.1 Standard conversion
 
 ```
-1. Identify type   — Magika content-based detection, extension as fallback
-2. Select converter — from the pruned allow-list (§5.1); reject if unsupported
+1. Identify type    — Magika content-based detection, extension as fallback
+2. Select converter — from the pruned allow-list (§9.1.1); reject if unsupported
 3. Convert          — MarkItDown, in memory
-4. OCR augmentation — if enabled (§9.2)
-5. Post-process     — normalise headings/whitespace; apply image policy
+4. OCR augmentation — if enabled (§4.2)
+5. Post-process     — normalise headings and whitespace; apply image policy
 6. Write            — <name>.md to the output folder, per collision policy
-7. Tear down        — delete the per-run temp directory (§6.3)
+7. Tear down        — delete the per-run temporary directory (§9.2.3)
 ```
 
-### 9.2 OCR augmentation
+### 4.2 OCR augmentation
 
-OCR is **purely additive**: it never replaces or degrades MarkItDown output.
+OCR is additive: it does not replace or degrade MarkItDown output.
 
 **Auto mode** — decided per page (PDF) or per embedded image (all other formats):
 
 | Text-layer coverage | Action |
 |---|---|
-| High | MarkItDown text is authoritative. OCR runs **only on image regions** within the page. Nothing overlaps, so no deduplication is required. |
-| Low / none | Page is a scan. Full-page OCR. |
+| High | MarkItDown text is authoritative. OCR runs only on image regions within the page. Nothing overlaps, so no deduplication is required. |
+| Low or none | The page is a scan. Full-page OCR. |
 | Mixed | Both, with a similarity check discarding any OCR line duplicating existing text. |
 
 **Force mode** — every page is fully OCR'd regardless of text layer, with duplicate suppression
 against the extracted text. This exists for documents carrying a broken or corrupted text layer,
 where extraction technically succeeds but yields unusable output.
 
-For DOCX, PPTX, XLSX, EPub and HTML, no coverage analysis is needed: MarkItDown already emits each
+For DOCX, PPTX, XLSX, EPub and HTML no coverage analysis is needed: MarkItDown already emits each
 embedded image as an image reference, so each is OCR'd and its result injected immediately after
 that reference. Placement is therefore correct by construction, and one implementation serves every
 container format.
 
-**Table-structure recognition** runs on image regions identified as tabular, producing genuine
-Markdown tables from images of tables — the single highest-value case for downstream AI ingestion,
-since tables are where document conversion most commonly fails.
+**Table-structure recognition** runs on image regions identified as tabular, producing Markdown
+tables from images of tables. A result is accepted as a table only when a sufficient proportion of
+its cells contain text, because the model imposes a grid on any image containing rectangular
+shapes and would otherwise report a flowchart as a sparse table.
 
-**Marking.** When enabled (default), OCR-derived content is delimited so its provenance is
+**Marking.** When enabled (the default), OCR-derived content is delimited so its provenance is
 unambiguous:
 
 ```markdown
@@ -669,142 +359,542 @@ unambiguous:
 <!-- ocr:end -->
 ```
 
-This matters because OCR has a real error rate on poor scans; readers and downstream tools should
-be able to distinguish extracted text from recognised text.
+OCR has a measurable error rate on poor scans, so readers and downstream tools need to be able to
+distinguish extracted text from recognised text.
 
-### 9.3 What OCR does not do
+Verified by fourteen tests; see requirements F2.1 to F2.3 in `docs/TRACEABILITY.md`.
 
-OCR recovers **text**, and (for tables) **tabular structure**. It does not recover **diagram
-semantics** — the relationships expressed by arrows, containment and branching in a flowchart or
-org chart. Those labels are extracted; the connections between them are not.
+### 4.3 What OCR does not do
 
-This is a deliberate limitation, not a shortfall. Reconstructing diagram structure would require a
-vision-language model, which would be several gigabytes, slow on CPU, and — critically — would
-*infer* relationships that may not exist. **This product contains no generative model and infers
-nothing. Every character in the output originates in the source document.** For a document
-conversion tool feeding an AI pipeline, that guarantee is worth more than the missing structure.
+OCR recovers text, and for tables tabular structure. It does not recover diagram semantics: the
+relationships expressed by arrows, containment and branching in a flowchart or org chart. Those
+labels are extracted; the connections between them are not.
+
+This is a design decision. Reconstructing diagram structure would require a vision-language model,
+which would be several gigabytes, slow on CPU, and would infer relationships that may not exist in
+the source. This product contains no generative model and infers nothing: every character in the
+output originates in the source document. Where a diagram must be passed through intact, image
+export (§2.5) does so without inference.
 
 ---
 
-## 10. Packaging, installation and build
+## 5. Architecture
 
-### 10.1 Packaging
+Three layers with a one-way dependency: GUI → Engine → Libraries. The engine has no knowledge of
+the GUI and is testable headlessly. This separation places the behaviour relevant to A1, A2 and A3
+in one layer, which can be audited independently of the interface.
 
-**PyInstaller, one-folder mode.** One-folder is chosen over one-file deliberately: one-file mode
-unpacks the entire application into `%TEMP%` on every launch, which is slow, leaves transient
-files on disk, and is a well-known trigger for application-control and endpoint-detection
-heuristics. One-folder avoids all three. The user still receives a single installer executable.
+```
+markitdown_gui/
+├── engine/                     # No GUI imports. Headless-testable.
+│   ├── egress_guard.py         # A1 — process-wide network block
+│   ├── registry.py             # A1 — builds the pruned converter set
+│   ├── converter.py            # Orchestration; convert_file(path) -> ConversionResult
+│   ├── coverage.py             # Per-page text-layer coverage analysis
+│   ├── images.py               # Image export; the only module that writes image data
+│   ├── estimate.py             # Folder scan and duration estimation
+│   ├── ocr/
+│   │   ├── engine.py           # RapidOCR wrapper, local model paths
+│   │   ├── raster.py           # pypdfium2 page rendering
+│   │   ├── tables.py           # Table-structure recognition
+│   │   └── merge.py            # OCR and MarkItDown merge logic
+│   ├── tempspace.py            # A2 — per-run temp dir, guaranteed teardown
+│   ├── safelog.py              # A3 — redacting logger
+│   └── errors.py               # Typed, user-presentable failures
+├── gui/
+│   ├── app.py                  # Main window; assembles the panels below
+│   ├── models.py               # Queue items and the conversion event types
+│   ├── queue_panel.py          # Input file list
+│   ├── preview_panel.py        # Markdown preview
+│   ├── controls.py             # Output folder and conversion options
+│   ├── progress.py             # Progress bars and status line
+│   ├── worker.py               # Conversion worker thread
+│   ├── state.py                # Interface lock state machine
+│   └── settings.py             # Persisted preferences (no file history)
+├── resources/
+│   ├── models/                 # Pre-bundled OCR models (A1)
+│   └── licences/               # Third-party licence texts
+├── tests/
+└── packaging/
+    ├── markitdown_gui.spec     # PyInstaller
+    ├── rthook_block_converters.py  # A1 — stubs for excluded converter modules
+    ├── launcher.py             # Frozen entry point and --self-check
+    └── installer.iss           # Inno Setup
+```
 
-### 10.2 Installer
+Code conventions — typing, return contracts, error handling, docstrings and comment style — are
+documented in `CONTRIBUTING.md` and enforced by the tooling described in §7.3. Measured conformance
+is recorded in `docs/CODE_QUALITY_BASELINE.md`.
 
-**Inno Setup 6**, configured for per-user installation:
+---
+
+## 6. Third-party components and licensing
+
+### 6.1 Summary position
+
+Every component is under a permissive licence (MIT, BSD, Apache-2.0, PSF or equivalent). There is
+no strong copyleft obligation on the distributed application. Two components warrant explicit
+explanation and are addressed in §6.4.
+
+Obligations discharged: retention of copyright and licence notices for all bundled components,
+shipped in `resources/licences/` and surfaced in the application's **About → Licences** dialog.
+
+### 6.2 Primary components
+
+| Component | Version | Licence | Role |
+|---|---|---|---|
+| MarkItDown | pinned at build | MIT © Microsoft Corporation | Core conversion library |
+| RapidOCR | pinned at build | Apache-2.0 | OCR engine |
+| PP-OCR models (detection, recognition, classification) | pinned | Apache-2.0 | OCR model weights, pre-bundled |
+| Table-structure model | pinned | Apache-2.0 | Image table to Markdown table |
+| Python | 3.12.x | PSF License | Runtime, redistributed |
+| Tcl/Tk (via Tkinter) | bundled with Python | BSD-style (Tcl/Tk licence) | GUI toolkit |
+
+### 6.3 Dependency inventory
+
+Expected licences below. All are verified at build time by SBOM generation (§7.3); the generated
+CycloneDX SBOM, not this table, is the authoritative record supplied to compliance.
+
+| Package | Expected licence | Purpose |
+|---|---|---|
+| beautifulsoup4 | MIT | HTML parsing |
+| markdownify | MIT | HTML to Markdown |
+| charset-normalizer | MIT | Encoding detection |
+| defusedxml | PSF-2.0 | Hardened XML parsing (§8) |
+| magika | Apache-2.0 | File-type detection |
+| pdfminer.six | MIT | PDF text extraction |
+| pdfplumber | MIT | PDF text, layout and regions |
+| mammoth | BSD-2-Clause | DOCX conversion |
+| lxml | BSD-3-Clause | XML/HTML processing |
+| python-pptx | MIT | PPTX parsing |
+| pandas | BSD-3-Clause | Spreadsheet tabulation |
+| openpyxl | MIT | XLSX reading |
+| xlrd | BSD-3-Clause | Legacy XLS reading |
+| olefile | BSD-2-Clause | Outlook `.msg` parsing |
+| pypdfium2 | Apache-2.0 / BSD-3-Clause | PDF page rasterisation |
+| PDFium (bundled in above) | BSD-3-Clause | Rendering engine |
+| onnxruntime | MIT | ML inference (Magika and OCR) |
+| opencv-python | Apache-2.0 | Image pre-processing |
+| Pillow | MIT-CMU (HPND) | Image handling |
+| numpy | BSD-3-Clause | Numerics |
+| shapely | BSD-3-Clause | OCR geometry |
+| pyclipper | MIT (Clipper: Boost Software License) | OCR polygon clipping |
+| PyYAML | MIT | OCR configuration |
+| omegaconf | BSD-3-Clause | OCR configuration |
+| tqdm | MPL-2.0 / MIT dual | Progress (library-internal) |
+| colorlog, six | MIT | Utility |
+| requests | Apache-2.0 | Present as a transitive dependency; neutralised, see §9.1.4 |
+
+### 6.4 Items warranting explanation
+
+**PyInstaller — GPL-2.0 with the bootloader exception.** PyInstaller is a build tool and is not
+redistributed as part of the product. The only PyInstaller-authored code inside the executable is
+the bootloader, which carries an explicit exception permitting distribution of applications under
+any licence, including proprietary and closed-source. No copyleft obligation attaches to the
+application code.
+
+**tqdm — dual MPL-2.0 / MIT.** MPL-2.0 is file-level weak copyleft: obligations attach only to
+modified MPL files. tqdm is redistributed unmodified, so the sole obligation is notice retention,
+which is satisfied. It may alternatively be taken under MIT.
+
+Inno Setup, used to build the installer, is under a modified-BSD licence and is likewise a build
+tool rather than a redistributed component.
+
+### 6.5 Licences explicitly avoided
+
+PyMuPDF (`fitz`) is prohibited in this project. It is the most common PDF-rasterisation library and
+is licensed AGPL-3.0, which imposes source-disclosure obligations incompatible with distributing an
+internal corporate application. `pypdfium2` (Apache-2.0 / BSD-3-Clause) is used instead.
+
+Surya OCR (GPL-3.0, with a separate commercial licence) was evaluated and rejected on licensing
+grounds despite strong technical performance.
+
+The full inventory, with the resolved licence of every shipped component, is in
+`compliance/LICENCE_INVENTORY.md` and `compliance/SBOM-cyclonedx.json`.
+
+---
+
+## 7. Packaging, installation and build
+
+### 7.1 Packaging
+
+PyInstaller, one-folder mode. One-folder is chosen over one-file because one-file mode unpacks the
+entire application into `%TEMP%` on every launch, which is slow, leaves transient files on disk,
+and is a known trigger for application-control and endpoint-detection heuristics. The user still
+receives a single installer executable.
+
+UPX compression is disabled, as compressed executable sections are a common source of antivirus
+false positives.
+
+### 7.2 Installer
+
+Inno Setup 6, configured for per-user installation:
 
 | Property | Value |
 |---|---|
-| Privileges | `PrivilegesRequired=lowest` — **no administrator rights** |
+| Privileges | `PrivilegesRequired=lowest` — no administrator rights |
 | Install location | `%LOCALAPPDATA%\Programs\MarkItDownGUI\` |
 | Registry | Uninstall entry under `HKCU` only |
 | Shortcuts | User's own Start Menu; optional desktop shortcut |
-| System changes | **None.** No service, driver, scheduled task, shell extension, file association or `PATH` modification |
+| System changes | None. No service, driver, scheduled task, shell extension, file association or `PATH` modification |
 | Uninstall | Removes the application directory and `HKCU` entry; offers removal of `%APPDATA%\MarkItDownGUI\` |
 | Size | ~450–750 MB installed |
 
-File associations and shell integration are deliberately omitted to keep the system footprint —
-and therefore the review surface — minimal.
+File associations and shell integration are omitted to keep the system footprint, and therefore the
+review surface, minimal.
 
-### 10.3 Build process
+### 7.3 Build process
 
-Reproducible and auditable:
+The release build is a single command, `python tools/build_release.py --version <v>`, which runs
+the following in order. A failure at any step stops the build, so no artefact can be produced from
+a tree that does not satisfy them.
 
 1. Clean Python 3.12 virtual environment.
-2. Dependencies installed from a **hash-pinned lockfile**. No unpinned or floating versions.
-3. OCR models fetched once, hash-verified against pinned SHA-256 values, embedded (§5.4).
-4. Automated test suite run — including the no-logging test (§7.3) and the egress test (§5.5).
-5. PyInstaller build with the explicit exclusion list (§5.2).
-6. **CycloneDX SBOM generated** — every transitive dependency with version, licence and source.
+2. Dependencies installed from a hash-pinned lockfile. No unpinned or floating versions.
+3. Bundled OCR model hashes verified against the pinned manifest (§9.1.4).
+4. **Quality gates:** `ruff check`, `ruff format --check`, `mypy --strict`. Configuration is in
+   `pyproject.toml`; conventions are in `CONTRIBUTING.md`.
+5. **Test suite**, including the A1, A2 and A3 compliance tests.
+6. **Traceability check**, which fails if any requirement in `tools/requirements_registry.py` cites
+   a test that no longer exists, or if `docs/TRACEABILITY.md` is out of date.
 7. Licence texts collected into `resources/licences/`.
-8. Inno Setup packaging.
-9. SHA-256 of the released installer recorded and published with the release.
+8. PyInstaller build with the explicit exclusion list (§9.1.2).
+9. **Frozen self-check**, run against the built artefact, verifying the controls in §9 on the
+   product rather than on the source tree.
+10. CycloneDX SBOM generated from the lockfile: every transitive dependency with version, licence
+    and source.
+11. Inno Setup packaging.
+12. SHA-256 of the released installer recorded and published with the release, together with a
+    build report.
 
 Build instructions are documented sufficiently for an independent party to reproduce the artefact.
 
 ---
 
-## 11. Security considerations
+## 8. Security considerations
 
-**Untrusted input.** All input is treated as potentially hostile — a user may convert a document
-received externally.
+All input is treated as potentially hostile, because a user may convert a document received from
+outside the organisation.
 
-| Threat | Mitigation |
-|---|---|
-| XML external entity (XXE) attacks | `defusedxml` used for XML parsing; external entity resolution disabled |
-| Zip bombs / nested archives | Extraction depth, member count, and total-size caps enforced |
-| Malformed PDFs triggering parser faults | Parsing exceptions caught per file; the batch continues |
-| Resource exhaustion on huge files | Page and memory ceilings, with user warning and clean cancellation |
-| Path traversal via archive member names | Member paths sanitised; extraction confined to the per-run temp directory |
-| Path traversal via image part names when exporting (§2.5) | Output filenames are **generated**, never derived from document content; the sidecar folder name is sanitised. Asserted by test with a crafted DOCX. |
-| Macro / active content in Office files | Never executed. Office files are read as ZIP/XML data; no Office automation, no COM, no macro interpreter is involved |
+| Threat | Mitigation | Verified by |
+|---|---|---|
+| XML external entity (XXE) attacks | `defusedxml` used for XML parsing; external entity resolution disabled | Dependency configuration |
+| Zip bombs and nested archives | Extraction depth, member count and total-size caps enforced | `test_stress.py::test_nested_archives_are_handled`, `::test_highly_compressible_archive_does_not_exhaust_memory` |
+| Path traversal via archive member names | Member paths sanitised; extraction confined to the per-run temporary directory | `test_stress.py::test_archive_with_traversal_member_name` |
+| Path traversal via image part names when exporting | Output filenames are generated, never derived from document content; the sidecar folder name is sanitised | `test_image_export.py::test_malicious_image_name_cannot_escape`, `::test_docx_with_traversal_image_part_stays_contained` |
+| Malformed documents triggering parser faults | Parsing exceptions caught per file; the batch continues | `test_stress.py::test_malformed_files_fail_safely`, `::test_one_bad_file_does_not_stop_a_batch` |
+| A file whose extension does not match its content | Content-based type detection; failure is typed, not a crash | `test_stress.py::test_extension_mismatch_does_not_crash` |
+| Resource exhaustion on very large files | Page and memory ceilings, with user warning and clean cancellation | `test_stress.py::test_large_pdf_converts_completely` |
+| Macro or active content in Office files | Never executed. Office files are read as ZIP and XML data; no Office automation, no COM, no macro interpreter is involved | Architecture; no such dependency is present |
 
 **Attack surface.** The application listens on no port, opens no socket, exposes no IPC endpoint,
 and has no update mechanism. Its only inputs are files the user explicitly selects.
 
 ---
 
-## 12. Risks and limitations
+## 9. Operating constraints and how they are satisfied
 
-### 12.1 Deployment risks
+Each constraint below states the mechanism that satisfies it and the tests that verify it. The
+complete requirement-by-requirement matrix, generated from the test suite, is in
+`docs/TRACEABILITY.md`; it is regenerated at build time and the build fails if any cited test no
+longer exists.
+
+### 9.1 A1 — Fully local operation
+
+The application performs no network communication. It does not upload files, call any cloud API,
+check for updates, send telemetry, or download models or resources at runtime. All processing
+occurs on the user's machine using components bundled in the installation package.
+
+Four independent controls enforce this. Each is individually sufficient to prevent a given class of
+network activity; together, no single failure or oversight results in network access.
+
+#### 9.1.1 Control 1 — Converter registry pruning
+
+MarkItDown normally auto-registers all 20 of its converters, including the six network-capable ones
+listed in §2.3. The engine does not call the default registration path. `engine/registry.py`
+constructs a `MarkItDown` instance with `enable_builtins=False` and explicitly registers only the
+approved offline converters, by name, from a hard-coded allow-list.
+
+Even if a network-capable converter's code were present, it could not be selected to handle a file.
+
+A test asserts that the registered set equals the allow-list exactly, and a further test fails if
+the upstream library gains a converter that has not been assessed — so a dependency update cannot
+silently widen the set.
+
+Requirement A1.1 · `test_compliance_a1_network.py::test_registry_contains_only_offline_converters`,
+`::test_excluded_converter_is_not_registered`,
+`::test_upstream_has_not_added_an_unreviewed_converter`
+
+#### 9.1.2 Control 2 — Code excluded from the package
+
+The PyInstaller specification lists the modules backing the excluded converters — the YouTube,
+Wikipedia, Bing and both Azure converters — plus the `azure-*` and `youtube-transcript-api`
+distributions, as explicit build exclusions. They are not installed into the build environment and
+are not present in the shipped package.
+
+Excluding those modules outright would break the library's own package import, so a PyInstaller
+runtime hook installs a stub in place of each. Constructing a stub raises.
+
+The capability therefore does not exist on disk. Because this concerns the built product rather
+than the source tree, it is verified against the installed application by
+`MarkItDownGUI.exe --self-check`, which asserts that each excluded module is a stub, that
+constructing it is refused, and that each cloud client library cannot be imported.
+
+An earlier revision of the exclusion list named a module that does not exist
+(`_content_understanding_converter` rather than `_cu_converter`), and the verification of the day
+searched for a filename and so reported a pass. The self-check was changed to assert positively
+that each module *is* a stub, which is a claim that cannot pass vacuously. The finding and its
+correction are recorded in `compliance/COMPLIANCE_PACK.md`.
+
+Requirement A1.2 · frozen self-check; directory listing of the installed application
+
+#### 9.1.3 Control 3 — Runtime egress block
+
+At process start, before any converter is constructed, `engine/egress_guard.py` installs a
+process-wide guard at the Python socket layer. It replaces `socket.socket.connect`, `connect_ex`
+and `sendto`, and `socket.create_connection`, `getaddrinfo` and `gethostbyname`. Any attempt to
+open an outbound connection, or to resolve a name, raises. The guard is installed unconditionally
+and there is no user-accessible setting to disable it.
+
+Loopback is permitted, because the standard library implements `socketpair` over loopback on
+Windows and blocking it would prevent the process pool from starting. A loopback connection cannot
+carry data off the device.
+
+A network call from any component, including one introduced by a future dependency update, fails
+immediately rather than silently succeeding.
+
+Requirement A1.3 · nine tests in `test_compliance_a1_network.py`, covering raw sockets, DNS
+resolution, `create_connection`, UDP, and the `requests` and `urllib` libraries, and asserting that
+loopback remains available
+
+#### 9.1.4 Control 4 — All models pre-bundled at build time
+
+RapidOCR and RapidTable download their model files from the internet on first use. This is
+incompatible with A1.
+
+The models are downloaded once, at build time, on the build machine, verified against pinned
+SHA-256 hashes, embedded in `resources/models/`, and the recognition engines are configured with
+absolute local paths to them. A missing model raises rather than falling back to a download. The
+download code path is not reachable at runtime, and Control 3 blocks it if it were.
+
+`tools/fetch_models.py` is the only part of the project permitted to use the network, and it runs
+only on the build machine.
+
+The same principle applies to Magika, whose model ships inside its own package.
+
+During development, the table recogniser attempted to fetch its model from `modelscope.cn` on first
+construction. The egress guard blocked the attempt and the failure was visible immediately; the
+model was added to the build-time bundle. This is recorded in `compliance/COMPLIANCE_PACK.md` as
+evidence that the control functions against a real, unanticipated attempt.
+
+Requirement A1.4 · `test_compliance_a1_network.py::test_all_ocr_models_are_present_locally`,
+`::test_table_model_is_present_locally`, `::test_ocr_engine_constructs_without_network`,
+`::test_table_recogniser_constructs_without_network`
+
+#### 9.1.5 Verification evidence
+
+- **Static.** Directory listing of the installed application showing the absence of excluded
+  modules.
+- **Dynamic.** A full conversion run over the complete test corpus, with OCR enabled, captured
+  under Wireshark and Sysinternals TCPView, evidencing zero outbound connections.
+- **Automated.** 21 test cases in `tests/test_compliance_a1_network.py`, run as a build gate.
+
+All three are included in `compliance/COMPLIANCE_PACK.md`.
+
+### 9.2 A2 — No transfer, duplication or retention of content
+
+User documents are read once, processed in memory, and written only to the output folder the user
+selects. The application does not copy source files, cache content, or maintain a recent-files
+list, and leaves its own installation directory unchanged by use.
+
+#### 9.2.1 Data flow
+
+```
+User file (read-only)  →  memory  →  Markdown  →  user-selected output folder
+```
+
+There is no other destination. The application never writes into its own installation directory,
+never writes to a shared or network location, and never transmits data.
+
+#### 9.2.2 Specific guarantees
+
+| Guarantee | Implementation |
+|---|---|
+| Source files are never modified | Opened read-only. No write handle is obtained on an input file. |
+| Source files are never copied | Content is streamed into memory. No copy is made to any staging area. |
+| No content cache | Converted Markdown exists in memory and in the output file only. Nothing is written to `%APPDATA%`, `%TEMP%` or the install directory for caching. |
+| No recent-files list | Not implemented. The settings file stores window geometry, OCR mode and the last output folder only (§9.2.4). |
+| No thumbnails or previews on disk | The preview pane renders from memory. |
+| Install directory unchanged by use | Nothing in the application writes to its own directory. Verified by SHA-256 manifest comparison before and after heavy use. |
+| No crash dumps containing document data | Faulthandler and crash-dump generation disabled in the packaged build. |
+
+Requirement A2.1, A2.2 · `test_compliance_a2_retention.py::test_conversion_does_not_modify_source_files`,
+`::test_conversion_creates_no_files_outside_the_output_folder`,
+`::test_output_written_only_to_chosen_folder`,
+`::test_collision_rename_does_not_destroy_existing_output`,
+`::test_collision_skip_leaves_original_untouched`,
+`test_image_export.py::test_no_image_is_written_outside_the_output_folder`
+
+#### 9.2.3 Temporary file handling
+
+Three operations cannot be performed purely in memory: ZIP recursion, some `.msg` extraction paths,
+and OCR page rasterisation for very large PDFs where holding all page images in memory is
+impractical.
+
+For these:
+
+- A single temporary directory is created per conversion run beneath the user's own `%TEMP%`, with
+  a randomised name and default per-user ACLs.
+- It is removed in a `finally` block, so teardown occurs on success, on handled error and on
+  unhandled exception alike.
+- A process-exit handler and a startup sweep remove any directory orphaned by a hard kill, such as
+  task-manager termination or power loss. The sweep matches only directories carrying the
+  application's own prefix.
+- No temporary file is created outside this directory, and none is created in the installation
+  directory or the output directory.
+
+Requirement A2.3 · five tests in `test_compliance_a2_retention.py`, covering the success path, the
+exception path, nested content, isolation between concurrent runs, and the orphan sweep
+
+#### 9.2.4 The settings file
+
+`%APPDATA%\MarkItDownGUI\settings.json` persists exactly: window size and position, OCR
+enabled/mode/marking flags, image mode and its sub-options, collision policy, and the output folder
+path. It contains no input file names, no input paths and no document content. The output folder
+path is a directory the user chose; it is stored so they need not re-select it each session, and it
+can be cleared from the interface.
+
+The test asserts this structurally, against the fields of the settings object, so a field capable
+of holding input identity cannot be added without the test failing.
+
+Requirement A2.4 · `test_compliance_a2_retention.py::test_settings_contain_no_input_file_identity`
+
+#### 9.2.5 Content in the output folder
+
+Two features write document content into the folder the user selected, by their instruction. Both
+are recorded here so the data-handling picture is complete.
+
+**Exported image files.** When image export is enabled (§2.5), image files are written into a
+sidecar folder inside the output folder and nowhere else. The feature is off by default. Image
+filenames and paths are never logged, as with every other file identity (§9.3).
+
+**Embedded images retained inline.** Where the inline image mode is selected, base64-encoded image
+data from the source document remains in the output `.md` file. This is the selected behaviour; the
+default mode replaces such payloads with a placeholder.
+
+### 9.3 A3 — No logging of file names, paths or content
+
+No file name, file path or document content is written to any log, regardless of log level and
+regardless of whether logging is enabled.
+
+#### 9.3.1 Implementation
+
+- Logging is off by default. The application produces no log file unless a user explicitly enables
+  diagnostics in settings; until then, records are routed to a null handler.
+- Redaction operates in two layers. A filter rewrites the message and its arguments before any
+  handler formats them. A formatter then redacts the fully formatted record, which is the only
+  layer able to reach an exception traceback.
+- Redaction combines pattern matching against path-shaped text with an explicitly registered set of
+  the values in play, so a value that is not path-shaped — a bare filename stem, for instance — is
+  also removed.
+- Handlers are attached to the root logger, so a third-party library's logging is subject to the
+  same policy and cannot bypass it.
+- Errors are reported to the user in the interface, where naming the failing file is necessary.
+  Error objects carry a generic message for logging and a specific one for display (§3.5); the
+  specific form is never written to a log.
+- Log files, when enabled, are size-capped, rotated, and written only beneath `%APPDATA%`.
+
+#### 9.3.2 Enforcement
+
+An automated test converts the full test corpus — using files with deliberately distinctive names
+and content — with diagnostics forced on at maximum verbosity, then asserts that no log record
+contains any of those names, paths or content strings.
+
+A test that asserts an absence can pass because the thing it checks never ran. This suite therefore
+also emits a canary value through the same pipeline and asserts it arrives, proving the log
+pipeline is live at the moment the absence is asserted.
+
+Requirement A3.1, A3.2 · eight tests in `test_compliance_a3_logging.py`, plus
+`test_image_export.py::test_exported_image_paths_are_never_logged` and
+`test_conversion.py::test_errors_do_not_leak_paths_in_str`
+
+### 9.4 A4 — Standalone, non-administrator installation
+
+The product is delivered as one `.exe` installer containing every component required to run,
+including the Python runtime, all libraries and all OCR models. It installs to the user's own
+profile (`%LOCALAPPDATA%`), requires no administrator rights, installs no service, driver or system
+component, and writes no registry keys outside `HKEY_CURRENT_USER`. Configuration is in §7.2.
+
+Because this concerns the installer rather than the source tree, it is verified by installing,
+inspecting, uninstalling and reinstalling on a target machine: no elevation prompt appears, and the
+registry footprint is a single uninstall entry under the current user. Results are recorded in
+`compliance/COMPLIANCE_PACK.md`.
+
+Requirement A4.1 · clean-machine install report
+
+### 9.5 Outstanding item — code signing
+
+The release artefacts are unsigned. Code signing or application allow-listing is under discussion
+with the security team and will be incorporated when a certificate or allow-listing route is
+confirmed. This is the primary deployment risk; see §10.1.
+
+---
+
+## 10. Risks and limitations
+
+### 10.1 Deployment risks
 
 | Risk | Status |
 |---|---|
-| **Unsigned executable** may be blocked by AppLocker/WDAC/SmartScreen or flagged by EDR. PyInstaller output is a known source of antivirus false positives. | **Open.** Code signing / allow-listing under discussion with security. Primary deployment risk. |
+| An unsigned executable may be blocked by AppLocker, WDAC or SmartScreen, or flagged by EDR. PyInstaller output is a known source of antivirus false positives. | Open. Code signing or allow-listing under discussion with security. Primary deployment risk. |
 | Hash-based allow-listing would require re-approval on every rebuild | Mitigated by planning few, well-tested releases |
-| Install size (~450–750 MB) may strain the deployment channel | Reducible by ~200 MB by substituting extension-based type detection for Magika, if required |
+| Install size (~450–750 MB) may strain the deployment channel | Reducible by approximately 200 MB by substituting extension-based type detection for Magika, if required |
 
-### 12.2 Functional limitations — stated plainly
+### 10.2 Functional limitations
 
-- **Diagram structure is not recovered** (§9.3). Labels yes; relationships no.
-- **SmartArt** in PowerPoint is not extracted by the upstream library.
-- **Visio (`.vsdx`)** is not supported in any form.
-- **Complex PDF layouts** — multi-column text, nested tables — convert imperfectly. This is
-  inherent to text-layer extraction.
-- **OCR accuracy varies** with scan quality. Poor scans produce errors; marking (§9.2) exists so
-  these are identifiable.
-- **OCR is slow** — roughly 0.5–2 seconds per page per core. A 500-page scanned PDF takes several
+- Diagram structure is not recovered (§4.3). Labels are extracted; relationships are not.
+- SmartArt in PowerPoint is not extracted by the upstream library.
+- Visio (`.vsdx`) is not supported in any form.
+- Complex PDF layouts — multi-column text, nested tables — convert imperfectly. This is inherent to
+  text-layer extraction.
+- OCR accuracy varies with scan quality. Poor scans produce errors; marking (§4.2) exists so these
+  are identifiable.
+- OCR is slow, at roughly 0.5 to 2 seconds per page per core. A 500-page scanned PDF takes several
   minutes. This is inherent to CPU-based OCR.
-- **Audio files are not supported** (§2.4).
-- **Images yield OCR text and tables**, not EXIF metadata (§2.4) and not descriptions of their
-  visual content.
-- **Password-protected files** cannot be converted; this is detected and reported clearly.
-- **Markdown is a lossy target.** Precise formatting, embedded objects and layout are not preserved.
+- Audio files are not supported (§2.4).
+- Images yield OCR text and tables, not EXIF metadata (§2.4) and not descriptions of their visual
+  content.
+- Password-protected files cannot be converted; this is detected and reported as such rather than
+  as a damaged file.
+- Markdown is a lossy target. Precise formatting, embedded objects and layout are not preserved.
+- Vector diagram detection (§2.5.2) is experimental and produces false positives on some page
+  furniture. It is off by default.
 
 ---
 
-## 13. Support and maintenance
+## 11. Support and maintenance
 
 - **Vulnerability response.** The pinned dependency set is periodically checked against advisory
   databases. A vulnerability in a bundled component is assessed for reachability in this
-  application, and where warranted a patched release is built, tested and reissued through the
-  same approval route.
+  application, and where warranted a patched release is built, tested and reissued through the same
+  approval route.
 - **Versioning.** Semantic versioning. Each release carries its SBOM and installer SHA-256.
-- **No auto-update.** Updates are deliberately manual and deployed through the approved channel;
-  the application never contacts an update server (A1).
+- **No auto-update.** Updates are manual and deployed through the approved channel; the application
+  never contacts an update server (A1).
 
 ---
 
-## 14. Compliance requirement traceability
+## 12. Companion documents
 
-| Requirement | Where addressed | Evidence supplied |
-|---|---|---|
-| A1 · No internet use | §5 (four controls) | Packet capture; directory listing; automated egress test |
-| A2 · No file transfer, copying or retention | §6 | Data-flow diagram; install-directory hash manifest; temp-file teardown tests |
-| A3 · No logging of file details | §7 | Logging policy; automated corpus-based log-scan test |
-| A4 · Non-admin, single-package install | §10 | Installer configuration; clean-machine install report |
-| Licence compliance | §4 | CycloneDX SBOM; collected licence texts; §4.4 analysis |
-| Malicious-input resilience | §11 | Threat model; hostile-input corpus results |
-| Build integrity | §10.3 | Lockfile; build instructions; release hashes |
-
----
-
-*End of specification. Companion documents: `README.md` (developer overview and the reasoning
-behind the main design decisions), `compliance/COMPLIANCE_PACK.md` (the review pack), and
-`USER_GUIDE.md`.*
+| Document | Contents |
+|---|---|
+| `docs/TRACEABILITY.md` | Every requirement, its mechanism, its implementing modules and the tests that verify it. Generated from the test suite. |
+| `compliance/COMPLIANCE_PACK.md` | The review pack for security and compliance assessment. |
+| `compliance/LICENCE_INVENTORY.md` | Resolved licence of every shipped component. |
+| `compliance/SBOM-cyclonedx.json` | CycloneDX software bill of materials. |
+| `compliance/TEST_REPORT.md` | Test suite composition and results. |
+| `compliance/PERFORMANCE_REPORT.md` | Measured throughput and memory behaviour. |
+| `docs/CODE_QUALITY_BASELINE.md` | Code quality tooling, baseline and measured outcome. |
+| `CONTRIBUTING.md` | Code conventions, enforced by the tooling in §7.3. |
+| `USER_GUIDE.md` | End-user instructions. |
+| `README.md` | Developer overview and the reasoning behind the main design decisions. |

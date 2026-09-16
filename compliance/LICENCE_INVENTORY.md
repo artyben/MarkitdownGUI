@@ -54,49 +54,48 @@ Full 57-row table: `build/licences_full.md`.
 
 ## 3. Items warranting explicit explanation
 
-Reviewers scanning an SBOM stop at anything mentioning Mozilla or GPL. All three such items are
-benign; each is explained here so the question is answered before it is asked.
+Three components carry licences that commonly prompt a question in review. Each is analysed
+below.
 
 ### 3.1 certifi 2026.7.22 — MPL-2.0
 
 MPL-2.0 is **file-level weak copyleft**: obligations attach only to *modified* MPL-licensed files.
-We redistribute certifi entirely unmodified, so the sole obligation is notice retention.
+certifi is redistributed entirely unmodified, so the sole obligation is notice retention.
 
 Note additionally that certifi is a **CA certificate trust store**. It is present only as a
 transitive dependency of `requests`, and this application makes no network connections at all
-(see specification §5). It is inert in this product.
+(see specification §9.1). It is inert in this product.
 
 ### 3.2 tqdm 4.70.0 — MPL-2.0 AND MIT
 
 Dual-licensed. May be taken under MIT. Redistributed unmodified either way; notice retention only.
-Used internally by RapidOCR for progress reporting; not surfaced in our UI.
+Used internally by RapidOCR for progress reporting; not surfaced in the interface.
 
 ### 3.3 PyInstaller — GPL-2.0 with bootloader exception *(build tool, not yet installed)*
 
-PyInstaller is a **build tool** and is not redistributed as part of the product. The only
-PyInstaller-authored code inside our executable is the bootloader, which carries an **explicit
-exception permitting distribution of applications under any licence, including proprietary**.
-This is the standard and intended use of the tool. **No copyleft obligation attaches to this
-application.**
+PyInstaller is a build tool and is not redistributed as part of the product. The only
+PyInstaller-authored code inside the executable is the bootloader, which carries an explicit
+exception permitting distribution of applications under any licence, including proprietary and
+closed-source. No copyleft obligation attaches to this application.
 
-*(Inno Setup, used to build the installer, is under a modified-BSD licence and is likewise a build
-tool, not a redistributed component.)*
+Inno Setup, used to build the installer, is under a modified-BSD licence and is likewise a build
+tool rather than a redistributed component.
 
 ---
 
-## 4. Licences deliberately avoided
+## 4. Licences excluded from consideration
 
 | Rejected | Licence | Reason | Chosen instead |
 |---|---|---|---|
-| PyMuPDF / `fitz` | **AGPL-3.0** | Source-disclosure obligations incompatible with distributing an internal corporate application. It is the most common PDF rasterisation library, so this is an easy trap. | `pypdfium2` (BSD-3/Apache-2.0) |
-| Surya OCR | **GPL-3.0** + separate commercial licence | Copyleft; commercial licence would be required. Technically strong but disqualified. | RapidOCR (Apache-2.0) |
+| PyMuPDF / `fitz` | **AGPL-3.0** | Source-disclosure obligations incompatible with distributing an internal corporate application. It is the most common PDF rasterisation library, so the substitution is a deliberate one. | `pypdfium2` (BSD-3/Apache-2.0) |
+| Surya OCR | **GPL-3.0** + separate commercial licence | Copyleft; a commercial licence would be required. Technically strong, but excluded on licensing. | RapidOCR (Apache-2.0) |
 | EasyOCR | Apache-2.0 | Licence acceptable, but PyTorch dependency adds ~2 GB. Rejected on size, not licensing. | RapidOCR |
 
 ---
 
 ## 5. OCR model provenance
 
-Models are **pre-bundled at build time** and never downloaded at runtime (specification §5.4).
+Models are pre-bundled at build time and never downloaded at runtime (specification §9.1.4).
 Verified present in the build environment at `site-packages/rapidocr/models/`.
 
 | Model | Size | SHA-256 |

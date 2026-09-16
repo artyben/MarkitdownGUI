@@ -129,7 +129,7 @@ the code alone.
 Diagram structure, SmartArt and Visio are not supported; complex multi-column PDF layouts convert
 imperfectly; OCR runs at roughly a second per page and its accuracy varies with scan quality;
 password-protected files cannot be opened; and Markdown is a lossy target format. See
-[compliance/COMPLIANCE_PACK.md](compliance/COMPLIANCE_PACK.md) §9.
+[compliance/COMPLIANCE_PACK.md](compliance/COMPLIANCE_PACK.md) §11.
 
 ## Development
 
