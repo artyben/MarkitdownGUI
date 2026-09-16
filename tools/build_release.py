@@ -1,7 +1,7 @@
 r"""One-command reproducible release build — specification §10.3.
 
-Runs the full pipeline, with the compliance tests as **gates**: if any of them fails, no
-artefact is produced. That is the point — the A1/A2/A3 tests are not advisory.
+Runs the full pipeline with the compliance tests as gates. A failure in any gate stops the
+build, so no artefact can be produced from a tree that does not satisfy them.
 
     python tools\\build_release.py --version 0.1.0
 
@@ -9,11 +9,12 @@ Steps:
     1. verify bundled model hashes against the manifest
     2. run the code quality gates: ruff check, ruff format --check, mypy --strict
     3. run the test suite (build gate)
-    4. collect third-party licence texts
-    5. PyInstaller build
-    6. verify the frozen application (self-check, run against the built artefact)
-    7. Inno Setup installer
-    8. record SHA-256 of the installer and write a build report
+    4. verify the traceability matrix is current (build gate)
+    5. collect third-party licence texts
+    6. PyInstaller build
+    7. verify the frozen application (self-check, run against the built artefact)
+    8. Inno Setup installer
+    9. record SHA-256 of the installer and write a build report
 """
 
 from __future__ import annotations
@@ -122,6 +123,12 @@ def _run_gates(python: str, *, skip_quality: bool, skip_tests: bool) -> None:
         print("\n!! TESTS SKIPPED - this artefact must not be released !!")
     else:
         run("Test suite (build gate: A1/A2/A3 compliance)", [python, "-m", "pytest", "-q"])
+        # Fails if a requirement cites a test that no longer exists, or if the committed
+        # matrix no longer matches the registry.
+        run(
+            "Traceability matrix (build gate)",
+            [python, "tools/generate_traceability.py", "--check"],
+        )
 
 
 def main() -> int:
@@ -222,6 +229,7 @@ def main() -> int:
         f"- **Python:** {sys.version.split()[0]}",
         f"- **Quality gates:** {quality_outcome}",
         f"- **Tests:** {test_outcome}",
+        f"- **Traceability matrix:** {test_outcome}",
         "- **Frozen self-check:** passed",
         "",
         "## Artefact",
