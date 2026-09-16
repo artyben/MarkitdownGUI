@@ -91,7 +91,7 @@ suppressed only where deferral is intentional.
 | 1 | Engine package | Complete |
 | 2 | GUI, packaging, tools | Complete |
 | 3 | Tests | Complete |
-| 4 | Documentation restructure and traceability matrix | Pending |
+| 4 | Documentation restructure and traceability matrix | Complete |
 | 5 | Verification, rebuild, release | Pending |
 
 ## Outcome after stages 0 to 3
@@ -127,3 +127,16 @@ Remediation surfaced five defects that were not style issues.
 ### Interface test coverage
 
 The interface had no automated tests. Ten were added, driving the real window without a user.
+
+### Documentation and traceability
+
+Stage 4 restructured the documentation to describe each feature before evidencing the constraint it
+satisfies, and introduced a requirements registry (`tools/requirements_registry.py`) declaring 29
+requirements, each naming its implementing modules and the tests that verify it.
+`tools/generate_traceability.py` renders `TRACEABILITY.md` from that registry and fails if a cited
+test no longer exists. It runs as a release gate, so the matrix cannot drift from the suite.
+
+125 of the 127 test functions are cited as evidence for a requirement. Regenerating the report in
+`compliance/TEST_REPORT.md` also exposed that its count reconciliation had been failing silently
+since the interface suite was added, so the report had not been rewritten; the suite is now
+included and the counts reconcile.

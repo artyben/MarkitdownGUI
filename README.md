@@ -30,6 +30,8 @@ copy. It takes about a minute and reports on every control the pack describes:
 | [compliance/LICENCE_INVENTORY.md](compliance/LICENCE_INVENTORY.md) | Licence analysis. No GPL or AGPL in the product |
 | [compliance/TEST_REPORT.md](compliance/TEST_REPORT.md) | Test results, generated from a real run |
 | [compliance/PERFORMANCE_REPORT.md](compliance/PERFORMANCE_REPORT.md) | Timing and memory measurements |
+| [docs/TRACEABILITY.md](docs/TRACEABILITY.md) | Every requirement, its mechanism and the tests that verify it. Generated from the suite |
+| [docs/CODE_QUALITY_BASELINE.md](docs/CODE_QUALITY_BASELINE.md) | Quality tooling, measured baseline and outcome |
 | [SOFTWARE_SPECIFICATION.md](SOFTWARE_SPECIFICATION.md) | Full technical specification |
 
 ## For users
@@ -49,7 +51,7 @@ src/markitdown_gui/
   gui/             Tkinter interface, UI state machine, settings
 packaging/         PyInstaller spec, runtime hook, Inno Setup script
 tools/             Build, model fetch, licence collection, profiling, checks
-tests/             126 tests, including three build-gating compliance suites
+tests/             164 tests, all run as build gates
 compliance/        The review pack
 ```
 
@@ -80,12 +82,13 @@ python tools\convert_folder.py <input> <output_folder>    # headless, for testin
 ```bash
 python -m pytest                                  # full suite
 python -m pytest -m stress                        # hostile-input suite only
-python tools\build_release.py --version 0.1.1     # gated release build
+python tools\build_release.py --version 0.2.0     # gated release build
 ```
 
-The release build verifies model hashes, runs the test suite, collects licence notices, freezes
-with PyInstaller, self-checks the frozen artefact, compiles the installer, and records the
-SHA-256. **If any gate fails, no installer is produced.**
+The release build verifies model hashes, runs the lint, format and type gates, runs the test
+suite, checks the traceability matrix is current, collects licence notices, freezes with
+PyInstaller, self-checks the frozen artefact, compiles the installer, and records the SHA-256.
+If any gate fails, no installer is produced.
 
 Build output defaults to a sibling directory of the project, keeping ~300 MB of regenerable
 artefacts out of the source tree; override with `MDGUI_BUILD_ROOT`.
@@ -134,7 +137,13 @@ password-protected files cannot be opened; and Markdown is a lossy target format
 ## Development
 
 Conventions, toolchain and review rules are in [CONTRIBUTING.md](CONTRIBUTING.md). Lint, format,
-type and test gates all run in `tools/build_release.py`; no installer is produced if any fails.
+type, test and traceability gates all run in `tools/build_release.py`; no installer is produced if
+any fails.
+
+Requirements are declared in `tools/requirements_registry.py`, each naming the modules that
+implement it and the tests that verify it. `tools/generate_traceability.py` renders
+[docs/TRACEABILITY.md](docs/TRACEABILITY.md) from that registry and fails if a cited test no longer
+exists, so a requirement cannot appear verified by a test that has been renamed or removed.
 
 This project was developed with assistance from Claude (Anthropic).
 
