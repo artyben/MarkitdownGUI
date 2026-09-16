@@ -1,15 +1,15 @@
-"""Conversion orchestration — the engine's public entry point.
+"""Conversion of documents to Markdown.
 
-Takes a path, returns Markdown. Knows nothing about the GUI: progress is reported through a
-callback and cancellation through an :class:`threading.Event`, so the same code serves the GUI,
-the test suite and the headless checker.
+This module is the engine's entry point. It accepts a path and returns Markdown. It holds no
+reference to the interface: progress is reported through a callback and cancellation through a
+:class:`threading.Event`, so the same code serves the interface, the test suite and the headless
+checker.
 
-**A note on PDF text extraction.** With OCR disabled, MarkItDown's own output is used verbatim,
-so behaviour is identical to the stock library. With OCR enabled, PDF text is instead extracted
-per page with ``pdfplumber`` so that OCR blocks can be interleaved at the correct point in the
-document. Both routes are plain text-layer extraction (``pdfminer`` underlies both, and
-pdfplumber is the more layout-aware of the two); the change exists solely to obtain page
-boundaries, which whole-document extraction does not provide.
+PDF text is obtained by one of two routes. When neither recognition nor image export is active,
+the converter library's own output is used unchanged. Otherwise text is taken from the per-page
+coverage analysis, so that recognised content can be interleaved at the correct point in the
+document. Both routes are text-layer extraction; the second exists to obtain page boundaries,
+which whole-document extraction does not provide.
 """
 
 from __future__ import annotations
@@ -18,10 +18,12 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+import numpy as np
 
 from . import coverage as coverage_mod
-from .coverage import Coverage
+from .coverage import Coverage, PageAnalysis
 from .errors import (
     CancelledError,
     ConversionError,
@@ -33,18 +35,27 @@ from .errors import (
     PasswordProtectedError,
     UnsupportedFormatError,
 )
-from .images import ImageExporter, ImageOptions
+from .images import ImageExporter, ImageOptions, ImageOrigin
 from .ocr import merge as merge_mod
 from .ocr import raster
 from .registry import build_markitdown
 from .safelog import get_logger, register_sensitive
 
+if TYPE_CHECKING:
+    from pypdfium2 import PdfDocument
+
+    from .ocr.engine import OcrEngine, OcrLine
+    from .ocr.tables import TableRecogniser
+
 _log = get_logger(__name__)
 
-#: Progress callback: (stage, current, total). ``total`` is 0 when indeterminate.
+#: Progress callback receiving ``(stage, current, total)``. ``total`` is 0 when indeterminate.
 ProgressCallback = Callable[[str, int, int], None]
 
-#: Formats explicitly reported as unsupported, with the reason (specification §2.3, §2.4).
+#: Collision policy applied when the output file already exists.
+CollisionPolicy = Literal["overwrite", "rename", "skip"]
+
+#: Extensions reported as unsupported, with the reason shown to the user.
 UNSUPPORTED_EXTENSIONS: dict[str, str] = {
     ".wav": "Audio files are not supported.",
     ".mp3": "Audio files are not supported.",
@@ -55,87 +66,166 @@ UNSUPPORTED_EXTENSIONS: dict[str, str] = {
     ".vsd": "Visio drawings are not supported.",
 }
 
-IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"}
+#: Extensions treated as standalone images rather than documents.
+IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"})
 
-#: Refuse absurdly large inputs rather than exhaust memory (specification §11).
+#: Largest input accepted, in bytes. Larger files are refused rather than risking exhaustion.
 MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024
 
 
 @dataclass(frozen=True)
 class OcrOptions:
+    """Settings controlling text recognition."""
+
+    #: Whether recognition runs at all.
     enabled: bool = True
+    #: ``auto`` recognises only what has no text layer; ``force`` recognises every page.
     mode: Literal["auto", "force"] = "auto"
+    #: Whether recognised content is delimited and labelled in the output.
     mark: bool = True
+    #: Whether tabular structure is recovered from images.
     tables: bool = True
 
 
 @dataclass
 class ConversionResult:
-    #: Defaults to empty so the result can be built up incrementally during a paged conversion
-    #: and assigned once the document is assembled.
+    """The outcome of converting one document."""
+
+    #: The converted Markdown. Empty until the document has been assembled.
     markdown: str = ""
+    #: Number of pages in the source document, where the format has pages.
     pages_total: int = 0
+    #: Number of pages whose content was recovered by full-page recognition.
     pages_ocred: int = 0
+    #: Number of embedded images or regions whose text was recovered by recognition.
     figures_ocred: int = 0
+    #: Number of images recognised as tables.
     tables_recognised: int = 0
+    #: Whether recognition contributed any content.
     used_ocr: bool = False
+    #: Number of image files written.
     images_exported: int = 0
-    #: Sidecar folder written to, if any. Always inside the user's chosen output folder.
+    #: Sidecar folder written to, always inside the output folder the user selected.
     images_folder: Path | None = None
+    #: Human-readable notes describing what happened, for display.
     notes: list[str] = field(default_factory=list)
 
 
-class _Cancellation:
-    """Wraps an optional cancel event so call sites stay uncluttered."""
+@dataclass(frozen=True)
+class _Recognisers:
+    """The recognition components in use for one conversion.
 
-    def __init__(self, event: threading.Event | None):
+    Constructed only when recognition is enabled, so that code holding a non-None instance may
+    rely on :attr:`engine` being present without a further check.
+    """
+
+    engine: OcrEngine
+    #: Table recogniser, or None when table recognition is disabled or unavailable.
+    tables: TableRecogniser | None
+
+
+@dataclass
+class _PageContext:
+    """State shared across the pages of one PDF conversion."""
+
+    document: PdfDocument
+    recognisers: _Recognisers | None
+    exporter: ImageExporter | None
+    force: bool
+    result: ConversionResult
+
+
+class _Cancellation:
+    """Wrapper around an optional cancellation event."""
+
+    def __init__(self, event: threading.Event | None) -> None:
+        """Initialise the wrapper.
+
+        Args:
+            event: Event signalling cancellation, or None if cancellation is not supported.
+        """
         self._event = event
 
     def check(self) -> None:
+        """Stop the conversion if cancellation has been requested.
+
+        Raises:
+            CancelledError: If the event is set.
+        """
         if self._event is not None and self._event.is_set():
-            raise CancelledError()
+            raise CancelledError
 
 
 class Converter:
     """Converts documents to Markdown. Reusable across many files."""
 
-    def __init__(self, ocr: OcrOptions | None = None, images: ImageOptions | None = None):
+    def __init__(self, ocr: OcrOptions | None = None, images: ImageOptions | None = None) -> None:
+        """Construct a converter.
+
+        Args:
+            ocr: Recognition settings. Defaults to recognition enabled in automatic mode.
+            images: Image handling settings. Defaults to replacing images with placeholders.
+        """
         self.ocr = ocr or OcrOptions()
         self.images = images or ImageOptions()
-        self._md = build_markitdown()
-        self._ocr_engine = None
-        self._table_recogniser = None
-
-    # -- shared predicates --------------------------------------------------------------
+        self._markitdown = build_markitdown()
+        self._recognisers: _Recognisers | None = None
+        self._exporter: ImageExporter | None = None
 
     @property
     def _needs_image_regions(self) -> bool:
-        """Whether figure regions must be located at all.
+        """Return whether figure regions must be located.
 
-        Both OCR and image export consume the same regions, so either feature switches on the
-        analysis that finds them.
+        Recognition and image export consume the same regions, so either feature requires the
+        analysis pass that finds them.
         """
         return self.ocr.enabled or self.images.export
 
-    # -- lazily constructed OCR components (model load costs ~0.4s; skip it when unused) --
+    def _get_recognisers(self, result: ConversionResult) -> _Recognisers | None:
+        """Return the recognition components, constructing them on first use.
 
-    def _engine(self):
-        if self._ocr_engine is None:
-            from .ocr.engine import shared_engine
+        Model loading is deferred so that a conversion which does not need recognition does not
+        pay for it.
 
-            self._ocr_engine = shared_engine()
-        return self._ocr_engine
+        Args:
+            result: Result to annotate if table recognition is unavailable.
 
-    def _tables(self):
+        Returns:
+            The components, or None when recognition is disabled.
+        """
+        if not self.ocr.enabled:
+            return None
+        if self._recognisers is None:
+            from .ocr.engine import shared_engine  # noqa: PLC0415  (deferred: heavy dependency)
+
+            self._recognisers = _Recognisers(
+                engine=shared_engine(), tables=self._build_table_recogniser(result)
+            )
+        return self._recognisers
+
+    def _build_table_recogniser(self, result: ConversionResult) -> TableRecogniser | None:
+        """Construct the table recogniser if enabled and available.
+
+        Table recognition is an enhancement, so its absence does not fail the conversion. The
+        fact is recorded on *result* rather than passing silently.
+
+        Args:
+            result: Result to annotate if the recogniser cannot be constructed.
+
+        Returns:
+            The recogniser, or None when disabled or unavailable.
+        """
         if not self.ocr.tables:
             return None
-        if self._table_recogniser is None:
-            from .ocr.tables import shared_recogniser
 
-            self._table_recogniser = shared_recogniser()
-        return self._table_recogniser
+        from .ocr.tables import shared_recogniser  # noqa: PLC0415  (deferred: heavy dependency)
 
-    # -- public API --------------------------------------------------------------------
+        try:
+            return shared_recogniser()
+        except (FileNotFoundError, OSError, ImportError):
+            _log.warning("Table recognition unavailable; continuing without it")
+            result.notes.append("Table recognition was unavailable for this conversion")
+            return None
 
     def convert_file(
         self,
@@ -145,28 +235,73 @@ class Converter:
         cancel: threading.Event | None = None,
         output_dir: str | Path | None = None,
     ) -> ConversionResult:
-        """Convert *path* to Markdown.
+        """Convert a document to Markdown.
 
-        *output_dir* is required only when image export is enabled: exported images are written
-        into a sidecar folder there, beside where the Markdown will be written. Nothing is
-        written anywhere else.
+        Args:
+            path: Document to convert.
+            progress: Called with ``(stage, current, total)`` as the conversion proceeds.
+            cancel: Event that stops the conversion when set.
+            output_dir: Folder images are exported to. Required only when image export is
+                enabled; nothing is written outside it.
+
+        Returns:
+            The conversion outcome.
+
+        Raises:
+            OutputWriteError: If image export is enabled and *output_dir* is not supplied.
+            CorruptFileError: If the file is absent or cannot be parsed.
+            FileTooLargeError: If the file exceeds :data:`MAX_FILE_BYTES`.
+            EmptyDocumentError: If the file is empty or yields no content.
+            UnsupportedFormatError: If the file type is not supported.
+            PasswordProtectedError: If the document is encrypted.
+            NoTextLayerError: If a PDF has no text layer and recognition is disabled.
+            CancelledError: If cancellation is requested during conversion.
         """
         path = Path(path)
-        self._exporter = None
-        if self.images.export:
-            if output_dir is None:
-                raise OutputWriteError(
-                    filename=path.name,
-                    detail="an output folder is required when exporting images",
-                )
-            self._exporter = ImageExporter(Path(output_dir), path.stem, self.images)
+        self._exporter = self._build_exporter(path, output_dir)
         cancellation = _Cancellation(cancel)
-        report = progress or (lambda stage, current, total: None)
+        report: ProgressCallback = progress or _ignore_progress
 
-        # Register the name so that if anything about this file reaches a log, it is scrubbed
-        # (Requirement A3).
+        # Registering the name ensures that if anything about this file reaches a log, it is
+        # removed before the record is written.
         register_sensitive(path)
 
+        self._validate(path)
+        report("Reading", 0, 0)
+        cancellation.check()
+
+        suffix = path.suffix.lower()
+        if suffix == ".pdf":
+            return self._convert_pdf(path, report, cancellation)
+        if suffix in IMAGE_EXTENSIONS:
+            return self._convert_image(path, report, cancellation)
+        return self._convert_container(path, report, cancellation)
+
+    def _build_exporter(self, path: Path, output_dir: str | Path | None) -> ImageExporter | None:
+        """Construct the image exporter for this conversion, if export is enabled.
+
+        Raises:
+            OutputWriteError: If export is enabled but no output folder was supplied.
+        """
+        if not self.images.export:
+            return None
+        if output_dir is None:
+            raise OutputWriteError(
+                filename=path.name,
+                detail="an output folder is required when exporting images",
+            )
+        return ImageExporter(Path(output_dir), path.stem, self.images)
+
+    @staticmethod
+    def _validate(path: Path) -> None:
+        """Reject inputs that cannot be converted before any parsing is attempted.
+
+        Raises:
+            CorruptFileError: If the file does not exist.
+            FileTooLargeError: If the file exceeds :data:`MAX_FILE_BYTES`.
+            EmptyDocumentError: If the file is empty.
+            UnsupportedFormatError: If the extension is explicitly unsupported.
+        """
         if not path.is_file():
             raise CorruptFileError(filename=path.name, detail="file not found")
 
@@ -180,21 +315,10 @@ class Converter:
         if suffix in UNSUPPORTED_EXTENSIONS:
             raise UnsupportedFormatError(filename=path.name, detail=UNSUPPORTED_EXTENSIONS[suffix])
 
-        report("Reading", 0, 0)
-        cancellation.check()
-
-        if suffix == ".pdf":
-            return self._convert_pdf(path, report, cancellation)
-        if suffix in IMAGE_EXTENSIONS:
-            return self._convert_image(path, report, cancellation)
-        return self._convert_container(path, report, cancellation)
-
-    # -- PDF ---------------------------------------------------------------------------
-
-    def _convert_pdf(self, path: Path, report, cancellation) -> ConversionResult:
-        # The fast path applies only when neither OCR nor image export needs figure regions.
-        # Image export deliberately reinstates the analysis pass that the text-only path skips
-        # (see _convert_pdf_text_only); the estimate accounts for it.
+    def _convert_pdf(
+        self, path: Path, report: ProgressCallback, cancellation: _Cancellation
+    ) -> ConversionResult:
+        """Convert a PDF, choosing between the text-only and page-oriented routes."""
         if not self._needs_image_regions:
             return self._convert_pdf_text_only(path, report, cancellation)
 
@@ -204,18 +328,21 @@ class Converter:
         cancellation.check()
         return self._convert_pdf_pages(path, analyses, report, cancellation)
 
-    def _convert_pdf_text_only(self, path: Path, report, cancellation) -> ConversionResult:
-        """OCR disabled: extract once and stop.
+    def _convert_pdf_text_only(
+        self, path: Path, report: ProgressCallback, cancellation: _Cancellation
+    ) -> ConversionResult:
+        """Convert a PDF using text extraction alone.
 
-        Coverage analysis is a full parse of the document, and with OCR off its only use is to
-        decide whether an empty result should be reported as "no text layer". Running it up
-        front therefore parsed every PDF twice — measured at roughly 30% of total runtime on a
-        300-page document. It is now deferred until we actually have an empty result to explain.
+        Coverage analysis parses the whole document, and on this route its only purpose would be
+        to explain an empty result. It is therefore deferred until an empty result occurs.
+
+        Raises:
+            NoTextLayerError: If the document has no text layer.
+            EmptyDocumentError: If the document yields no content for another reason.
         """
-        # Validate the file up front. This opens the cross-reference table only — cheap
-        # compared with a full text pass — and raises PasswordProtectedError or
-        # CorruptFileError as appropriate. Without it a damaged PDF falls through to the
-        # plain-text converter and "succeeds", emitting garbage instead of reporting a problem.
+        # Opening the document reads only its cross-reference table and raises the appropriate
+        # typed error. Without this check a damaged PDF falls through to the plain-text
+        # converter and produces unusable output instead of reporting a failure.
         pages = raster.page_count(path)
 
         report("Converting", 0, 0)
@@ -223,8 +350,6 @@ class Converter:
         cancellation.check()
 
         if not markdown.strip():
-            # Only now is a second full parse worth paying for, and only to explain why the
-            # result is empty.
             analyses = coverage_mod.analyse_pdf(path)
             if coverage_mod.document_has_no_text_layer(analyses):
                 raise NoTextLayerError(filename=path.name)
@@ -232,121 +357,40 @@ class Converter:
 
         return ConversionResult(markdown=markdown, pages_total=pages)
 
-    def _convert_pdf_pages(self, path, analyses, report, cancellation) -> ConversionResult:
-        """Page-oriented conversion, used whenever OCR or image export is active."""
-        engine = self._engine() if self.ocr.enabled else None
-        tables = self._tables() if self.ocr.enabled else None
-        force = self.ocr.enabled and self.ocr.mode == "force"
-        exporter = self._exporter
+    def _convert_pdf_pages(
+        self,
+        path: Path,
+        analyses: list[PageAnalysis],
+        report: ProgressCallback,
+        cancellation: _Cancellation,
+    ) -> ConversionResult:
+        """Convert a PDF page by page, used whenever recognition or image export is active.
 
+        Raises:
+            EmptyDocumentError: If the document yields no content.
+        """
         result = ConversionResult(pages_total=len(analyses), used_ocr=self.ocr.enabled)
         parts: list[tuple[int, str, str]] = []
 
         # Page text comes from the analysis pass, which already extracted it. Re-opening the
-        # document here would both parse it a second time and hold a pdfplumber document open
-        # for the whole conversion, which accumulates several MB per page — roughly 3 GB on a
-        # 500-page scan.
-        doc = raster.open_pdf(path)
+        # document here would parse it a second time and hold it open for the whole conversion,
+        # which accumulates memory in proportion to page count.
+        document = raster.open_pdf(path)
         try:
+            context = _PageContext(
+                document=document,
+                recognisers=self._get_recognisers(result),
+                exporter=self._exporter,
+                force=self.ocr.enabled and self.ocr.mode == "force",
+                result=result,
+            )
             for analysis in analyses:
                 cancellation.check()
                 report("Converting", analysis.page_number, len(analyses))
-                index = analysis.page_number - 1
-                extracted = analysis.text
-
-                blocks: list[str] = []
-                needs_full_page_ocr = self.ocr.enabled and (
-                    force or analysis.coverage in (Coverage.NONE, Coverage.MIXED)
-                )
-                regions = list(analysis.image_boxes)
-                if exporter is not None and self.images.export_diagrams:
-                    regions += analysis.diagram_boxes
-                # The page is rendered once and reused by every consumer on it.
-                needs_render = (
-                    needs_full_page_ocr
-                    or bool(regions)
-                    or (
-                        exporter is not None
-                        and self.images.export_pages
-                        and analysis.coverage is Coverage.NONE
-                    )
-                )
-                image = raster.render_page(doc, index) if needs_render else None
-
-                if needs_full_page_ocr and image is not None:
-                    lines = engine.recognise(image.array)
-                    if extracted:
-                        lines = merge_mod.suppress_duplicates(lines, extracted)
-                    text = merge_mod.ocr_text_of(lines)
-                    if text:
-                        blocks.append(
-                            merge_mod.format_block(
-                                text, mark=self.ocr.mark, page=analysis.page_number
-                            )
-                        )
-                        result.pages_ocred += 1
-
-                # A scanned page is itself the figure, so export the whole page rather than
-                # hunting for regions within it. When the page is exported, its regions are
-                # skipped: the page image already contains them, and the two renders differ by
-                # a pixel or two so deduplication would not catch the overlap.
-                if (
-                    exporter is not None
-                    and self.images.export_pages
-                    and analysis.coverage is Coverage.NONE
-                    and image is not None
-                ):
-                    exported = exporter.export_array(
-                        image.array, kind="page", page=analysis.page_number
-                    )
-                    if exported:
-                        blocks.insert(0, exported.markdown())
-                        regions = []
-
-                if image is not None and regions:
-                    diagram_start = len(analysis.image_boxes)
-                    for position, box in enumerate(regions):
-                        cancellation.check()
-                        region = raster.crop(image, box)
-                        if region.size == 0:
-                            continue
-                        is_diagram = position >= diagram_start
-                        figure_index = position - diagram_start + 1 if is_diagram else position + 1
-                        piece: list[str] = []
-
-                        if exporter is not None:
-                            exported = exporter.export_array(
-                                region,
-                                kind="diagram" if is_diagram else "fig",
-                                page=analysis.page_number,
-                                index=figure_index,
-                            )
-                            if exported:
-                                piece.append(exported.markdown())
-
-                        # OCR of regions only applies where the page text is authoritative;
-                        # on a full-page-OCR page the region text has already been captured.
-                        if engine is not None and not needs_full_page_ocr:
-                            lines = engine.recognise(region)
-                            if lines:
-                                block = self._region_block(
-                                    region,
-                                    lines,
-                                    tables,
-                                    analysis.page_number,
-                                    figure_index,
-                                    result,
-                                )
-                                if block:
-                                    piece.append(block)
-                                    result.figures_ocred += 1
-
-                        if piece:
-                            blocks.append("\n\n".join(piece))
-
-                parts.append((analysis.page_number, extracted, "\n\n".join(blocks)))
+                blocks = self._convert_pdf_page(analysis, context, cancellation)
+                parts.append((analysis.page_number, analysis.text, blocks))
         finally:
-            doc.close()
+            document.close()
 
         markdown = merge_mod.assemble_pdf(parts)
         if not markdown.strip():
@@ -360,39 +404,185 @@ class Converter:
         result.markdown = markdown
         return result
 
-    def _finish_export(self, result: ConversionResult) -> None:
-        """Record export outcome and remove the sidecar folder if nothing was written."""
-        exporter = getattr(self, "_exporter", None)
-        if exporter is None:
-            return
-        exporter.discard_if_empty()
-        result.images_exported = exporter.stats.written
-        result.images_folder = exporter.stats.folder
-        summary = exporter.summary()
-        if summary:
-            result.notes.append(summary)
+    def _convert_pdf_page(
+        self, analysis: PageAnalysis, context: _PageContext, cancellation: _Cancellation
+    ) -> str:
+        """Produce the recognised and exported content for one page.
 
-    def _region_block(self, region, lines, tables, page, figure, result) -> str:
-        """Render one OCR'd region, as a table where the model recognises one."""
-        if tables is not None:
-            table_markdown = tables.to_markdown(region, lines)
-            if table_markdown:
-                result.tables_recognised += 1
-                return merge_mod.format_block(
-                    table_markdown, mark=self.ocr.mark, page=page, figure=figure, is_table=True
-                )
+        Args:
+            analysis: Coverage analysis for the page.
+            context: State shared across the document.
+            cancellation: Cancellation check.
+
+        Returns:
+            The blocks to append after the page's extracted text. Empty if the page contributes
+            nothing beyond its text.
+        """
+        recognisers = context.recognisers
+        full_page = recognisers is not None and (context.force or analysis.needs_full_page_ocr)
+        export_page = (
+            context.exporter is not None
+            and self.images.export_pages
+            and analysis.coverage is Coverage.NONE
+        )
+
+        regions = list(analysis.image_boxes)
+        diagram_start = len(regions)
+        if context.exporter is not None and self.images.export_diagrams:
+            regions += analysis.diagram_boxes
+
+        if not (full_page or export_page or regions):
+            return ""
+
+        page_image = raster.render_page(context.document, analysis.page_number - 1)
+        blocks: list[str] = []
+
+        if full_page and recognisers is not None:
+            block = self._full_page_block(page_image.array, analysis, recognisers, context.result)
+            if block:
+                blocks.append(block)
+
+        # A scanned page is itself the figure. When the page is exported, its regions are
+        # skipped: the page image already contains them, and the two renders differ slightly so
+        # deduplication would not detect the overlap.
+        if export_page and context.exporter is not None:
+            exported = context.exporter.export_array(
+                page_image.array, ImageOrigin(kind="page", page=analysis.page_number)
+            )
+            if exported is not None:
+                blocks.insert(0, exported.markdown())
+                regions = []
+
+        for position, box in enumerate(regions):
+            cancellation.check()
+            is_diagram = position >= diagram_start
+            origin = ImageOrigin(
+                kind="diagram" if is_diagram else "fig",
+                page=analysis.page_number,
+                index=position - diagram_start + 1 if is_diagram else position + 1,
+            )
+            piece = self._region_piece(page_image, box, origin, context, full_page=full_page)
+            if piece:
+                blocks.append(piece)
+
+        return "\n\n".join(blocks)
+
+    def _full_page_block(
+        self,
+        array: np.ndarray,
+        analysis: PageAnalysis,
+        recognisers: _Recognisers,
+        result: ConversionResult,
+    ) -> str:
+        """Recognise a whole page and format the result.
+
+        Returns:
+            The formatted block, or an empty string if nothing new was recognised.
+        """
+        lines = recognisers.engine.recognise(array)
+        if analysis.text:
+            lines = merge_mod.suppress_duplicates(lines, analysis.text)
         text = merge_mod.ocr_text_of(lines)
         if not text:
             return ""
-        return merge_mod.format_block(text, mark=self.ocr.mark, page=page, figure=figure)
+        result.pages_ocred += 1
+        return merge_mod.format_block(text, mark=self.ocr.mark, page=analysis.page_number)
 
-    # -- standalone images ---------------------------------------------------------------
+    def _region_piece(
+        self,
+        page_image: raster.PageImage,
+        box: tuple[float, float, float, float],
+        origin: ImageOrigin,
+        context: _PageContext,
+        *,
+        full_page: bool,
+    ) -> str:
+        """Export and recognise one region of a page.
 
-    def _convert_image(self, path: Path, report, cancellation) -> ConversionResult:
+        Args:
+            page_image: Rendered page the region is cropped from.
+            box: Region as ``(x0, top, x1, bottom)`` in PDF points.
+            origin: Identity of the region, used for naming and captioning.
+            context: State shared across the document.
+            full_page: Whether the page is already covered by full-page recognition, in which
+                case the region is exported but not recognised again.
+
+        Returns:
+            The exported reference and recognised block for the region, or an empty string if
+            the region yields neither.
+        """
+        region = raster.crop(page_image, box)
+        if region.size == 0:
+            return ""
+
+        piece: list[str] = []
+
+        if context.exporter is not None:
+            exported = context.exporter.export_array(region, origin)
+            if exported is not None:
+                piece.append(exported.markdown())
+
+        # Regions are recognised only where the page's own text is authoritative. On a page
+        # covered by full-page recognition the region's text has already been captured.
+        if context.recognisers is not None and not full_page:
+            lines = context.recognisers.engine.recognise(region)
+            if lines:
+                block = self._region_block(
+                    region, lines, context.recognisers, origin, context.result
+                )
+                if block:
+                    piece.append(block)
+                    context.result.figures_ocred += 1
+
+        return "\n\n".join(piece)
+
+    def _region_block(
+        self,
+        region: np.ndarray,
+        lines: list[OcrLine],
+        recognisers: _Recognisers,
+        origin: ImageOrigin,
+        result: ConversionResult,
+    ) -> str:
+        """Format a recognised region, as a table where one is detected.
+
+        Returns:
+            The formatted block, or an empty string if the region yields no text.
+        """
+        if recognisers.tables is not None:
+            table_markdown = recognisers.tables.to_markdown(region)
+            if table_markdown is not None:
+                result.tables_recognised += 1
+                return merge_mod.format_block(
+                    table_markdown,
+                    mark=self.ocr.mark,
+                    page=origin.page,
+                    figure=origin.index if origin.page is not None else None,
+                    is_table=True,
+                )
+
+        text = merge_mod.ocr_text_of(lines)
+        if not text:
+            return ""
+        return merge_mod.format_block(
+            text,
+            mark=self.ocr.mark,
+            page=origin.page,
+            figure=origin.index if origin.page is not None else None,
+        )
+
+    def _convert_image(
+        self, path: Path, report: ProgressCallback, cancellation: _Cancellation
+    ) -> ConversionResult:
+        """Convert a standalone image file.
+
+        Raises:
+            EmptyDocumentError: If neither recognition nor export is enabled, or if the image
+                yields no content.
+        """
         if not self.ocr.enabled and not self.images.export:
             raise EmptyDocumentError(
-                filename=path.name,
-                detail="enable OCR to extract text from images",
+                filename=path.name, detail="enable OCR to extract text from images"
             )
         report("Converting", 0, 0)
         cancellation.check()
@@ -402,22 +592,14 @@ class Converter:
         sections: list[str] = []
 
         if self._exporter is not None:
-            # Copy the original file's bytes rather than re-encoding the decoded array: the
-            # source is already an image, and re-encoding would be lossy and larger.
-            try:
-                exported = self._exporter.export_bytes(
-                    path.read_bytes(), decoded=image, kind="img", index=1, caption=path.stem
-                )
-            except OSError:
-                exported = None
-            if exported:
-                sections.append(exported.markdown())
+            sections.extend(self._export_source_image(path, image))
 
-        if self.ocr.enabled:
-            lines = self._engine().recognise(image)
+        recognisers = self._get_recognisers(result)
+        if recognisers is not None:
+            lines = recognisers.engine.recognise(image)
             if lines:
                 result.figures_ocred = 1
-                block = self._region_block(image, lines, self._tables(), None, None, result)
+                block = self._region_block(image, lines, recognisers, ImageOrigin(), result)
                 if block:
                     sections.append(block)
 
@@ -428,71 +610,44 @@ class Converter:
         result.markdown = f"# {path.stem}\n\n" + "\n\n".join(sections)
         return result
 
-    # -- DOCX / PPTX / XLSX / EPub / HTML / ZIP / text ------------------------------------
+    def _export_source_image(self, path: Path, decoded: np.ndarray) -> list[str]:
+        """Export a standalone image file, preserving its original bytes.
 
-    def _convert_container(self, path: Path, report, cancellation) -> ConversionResult:
+        Returns:
+            A single-element list holding the Markdown reference, or an empty list if the image
+            was not exported.
+        """
+        if self._exporter is None:
+            return []
+        try:
+            data = path.read_bytes()
+        except OSError:
+            return []
+        exported = self._exporter.export_bytes(
+            data, ImageOrigin(kind="img", caption=path.stem), decoded=decoded
+        )
+        return [exported.markdown()] if exported is not None else []
+
+    def _convert_container(
+        self, path: Path, report: ProgressCallback, cancellation: _Cancellation
+    ) -> ConversionResult:
+        """Convert a container format such as DOCX, PPTX, XLSX, EPub, HTML or ZIP.
+
+        Raises:
+            EmptyDocumentError: If the document yields no content.
+        """
         report("Converting", 0, 0)
-        # Data URIs are the only way to reach embedded image bytes, so request them whenever
-        # anything downstream needs them: OCR, export, or keeping them inline.
+        # Data URIs are the only route to embedded image bytes, so they are requested whenever
+        # anything downstream needs them: recognition, export, or retention in the output.
         wants_payloads = self.ocr.enabled or self.images.export or self.images.inline
         markdown = self._markitdown_text(path, keep_data_uris=wants_payloads)
         cancellation.check()
 
         result = ConversionResult(markdown=markdown)
-        exporter = self._exporter
 
         if wants_payloads:
-            images = merge_mod.embedded_images(markdown)
-            if images:
-                engine = self._engine() if self.ocr.enabled else None
-                tables = self._tables() if self.ocr.enabled else None
-                after: dict[int, str] = {}
-                replacements: dict[tuple[int, int], str] = {}
-
-                for figure_index, embedded in enumerate(images, start=1):
-                    cancellation.check()
-                    report("Converting", figure_index, len(images))
-
-                    # Decoded once and shared: OCR needs pixels, and export needs the
-                    # dimensions for its size and uniformity filters.
-                    array = raster.decode_image_bytes(embedded.data)
-
-                    if exporter is not None:
-                        exported = exporter.export_bytes(
-                            embedded.data,
-                            mime=embedded.mime,
-                            decoded=array if array.size else None,
-                            kind="img",
-                            index=figure_index,
-                            caption=embedded.alt or None,
-                        )
-                        if exported:
-                            # Point the existing reference at the exported file rather than
-                            # adding a second one beside it.
-                            replacements[(embedded.start, embedded.end)] = exported.markdown()
-
-                    if engine is not None and array.size:
-                        lines = engine.recognise(array)
-                        if lines:
-                            block = self._region_block(
-                                array, lines, tables, None, figure_index, result
-                            )
-                            if block:
-                                after[embedded.end] = block
-                                result.figures_ocred += 1
-
-                if after:
-                    result.used_ocr = True
-                    result.notes.append(f"OCR applied to {result.figures_ocred} embedded image(s)")
-                # Order matters: replacing spans shifts later offsets, so insert the OCR blocks
-                # first (right-to-left) and swap the references afterwards (also right-to-left).
-                markdown = merge_mod.inject_after_images(markdown, after)
-                if replacements:
-                    markdown = merge_mod.replace_ranges(markdown, replacements)
-
+            markdown = self._process_embedded_images(markdown, result, report, cancellation)
             if not self.images.inline:
-                # Any payload still inline has served its purpose — it was needed only so the
-                # image could be read. Drop it (see merge.strip_data_uris).
                 markdown = merge_mod.strip_data_uris(markdown)
 
         if not markdown.strip():
@@ -501,51 +656,137 @@ class Converter:
         result.markdown = markdown
         return result
 
-    # -- MarkItDown invocation ------------------------------------------------------------
+    def _process_embedded_images(
+        self,
+        markdown: str,
+        result: ConversionResult,
+        report: ProgressCallback,
+        cancellation: _Cancellation,
+    ) -> str:
+        """Export and recognise each image embedded in *markdown*.
+
+        Returns:
+            The Markdown with recognised blocks inserted and exported references substituted.
+            Returns *markdown* unchanged if it embeds no images.
+        """
+        images = merge_mod.embedded_images(markdown)
+        if not images:
+            return markdown
+
+        recognisers = self._get_recognisers(result)
+        after: dict[int, str] = {}
+        replacements: dict[tuple[int, int], str] = {}
+
+        for index, embedded in enumerate(images, start=1):
+            cancellation.check()
+            report("Converting", index, len(images))
+
+            # Decoded once and shared: recognition needs pixels, and export needs the dimensions
+            # for its size and uniformity filters.
+            array = raster.decode_image_bytes(embedded.data)
+            origin = ImageOrigin(kind="img", index=index, caption=embedded.alt or None)
+
+            if self._exporter is not None:
+                exported = self._exporter.export_bytes(
+                    embedded.data,
+                    origin,
+                    mime=embedded.mime,
+                    decoded=array if array.size else None,
+                )
+                if exported is not None:
+                    # The existing reference is redirected to the exported file rather than a
+                    # second reference being added beside it.
+                    replacements[(embedded.start, embedded.end)] = exported.markdown()
+
+            if recognisers is not None and array.size:
+                lines = recognisers.engine.recognise(array)
+                if lines:
+                    block = self._region_block(array, lines, recognisers, origin, result)
+                    if block:
+                        after[embedded.end] = block
+                        result.figures_ocred += 1
+
+        if after:
+            result.used_ocr = True
+            result.notes.append(f"OCR applied to {result.figures_ocred} embedded image(s)")
+
+        # Order matters: inserting blocks shifts later offsets, so blocks are inserted first and
+        # references substituted afterwards, each from the end of the document backwards.
+        markdown = merge_mod.inject_after_images(markdown, after)
+        if replacements:
+            markdown = merge_mod.replace_ranges(markdown, replacements)
+        return markdown
+
+    def _finish_export(self, result: ConversionResult) -> None:
+        """Record the export outcome and remove the sidecar folder if nothing was written."""
+        if self._exporter is None:
+            return
+        self._exporter.discard_if_empty()
+        result.images_exported = self._exporter.stats.written
+        result.images_folder = self._exporter.stats.folder
+        summary = self._exporter.summary()
+        if summary:
+            result.notes.append(summary)
 
     def _markitdown_text(self, path: Path, keep_data_uris: bool = False) -> str:
-        """Run MarkItDown.
+        """Convert *path* using the underlying converter library.
 
-        ``keep_data_uris`` makes embedded images available as base64 data URIs. By default
-        MarkItDown emits only the image's *internal filename* (e.g. ``![chart](Picture2.jpg)``),
-        which is unresolvable and, importantly, must never be fetched. Requesting data URIs is
-        what allows embedded images to be OCR'd at all; the payloads are stripped again
-        afterwards unless the caller wants them kept.
+        Args:
+            path: Document to convert.
+            keep_data_uris: Whether to request embedded images as base64 data URIs. Without
+                this the library emits only the image's internal name, which is unresolvable
+                and must never be fetched.
+
+        Returns:
+            The converted Markdown, which may be empty.
+
+        Raises:
+            ConversionError: Translated from whatever the library raised.
         """
         try:
-            return (
-                self._md.convert_local(str(path), keep_data_uris=keep_data_uris).text_content or ""
-            )
+            converted = self._markitdown.convert_local(str(path), keep_data_uris=keep_data_uris)
         except ConversionError:
             raise
         except Exception as exc:
             raise _translate(exc, path) from exc
+        text: str = converted.text_content or ""
+        return text
+
+
+def _ignore_progress(stage: str, current: int, total: int) -> None:
+    """Discard progress reports. Used when no callback is supplied."""
 
 
 def _translate(exc: Exception, path: Path) -> ConversionError:
-    """Map a library exception onto a typed, user-presentable error."""
-    name = type(exc).__name__
+    """Map a third-party exception onto a typed, presentable error.
+
+    Args:
+        exc: Exception raised by the converter library.
+        path: Document being converted.
+
+    Returns:
+        The error to raise in its place.
+    """
+    if isinstance(exc, MemoryError):
+        return FileTooLargeError(filename=path.name)
+
+    name = type(exc).__name__.lower()
     message = str(exc).lower()
 
-    if "unsupportedformat" in name.lower() or "could not convert" in message:
+    if "unsupportedformat" in name or "could not convert" in message:
         return UnsupportedFormatError(filename=path.name)
     if "password" in message or "encrypt" in message:
         return PasswordProtectedError(filename=path.name)
     if path.suffix.lower() == ".pdf" and raster.is_encrypted(path):
-        # pdfminer reports encryption with an empty message, so sniff the file itself rather
-        # than tell the user their password-protected document is "damaged".
+        # The PDF library reports encryption with an empty message, so the file is inspected
+        # directly rather than reporting an encrypted document as damaged.
         return PasswordProtectedError(filename=path.name)
-    if "missingdependency" in name.lower():
+    if "missingdependency" in name:
         return UnsupportedFormatError(
             filename=path.name, detail="required component not included in this build"
         )
-    if isinstance(exc, MemoryError):
-        return FileTooLargeError(filename=path.name)
-    _log.warning("Conversion failed with %s", name)
+    _log.warning("Conversion failed with %s", type(exc).__name__)
     return CorruptFileError(filename=path.name)
-
-
-# -- output ---------------------------------------------------------------------------------
 
 
 def write_output(
@@ -553,11 +794,22 @@ def write_output(
     source: Path,
     output_dir: Path,
     *,
-    collision: Literal["overwrite", "rename", "skip"] = "rename",
+    collision: CollisionPolicy = "rename",
 ) -> Path | None:
-    """Write *markdown* as ``<sourcename>.md`` in *output_dir*.
+    """Write converted Markdown to the output folder.
 
-    Returns the path written, or ``None`` when skipped by policy.
+    Args:
+        markdown: Content to write.
+        source: Source document, used to derive the output filename.
+        output_dir: Folder to write into, created if absent.
+        collision: What to do when a file of that name already exists.
+
+    Returns:
+        The path written, or None when an existing file was left in place because *collision*
+        is ``skip``. None therefore means "deliberately not written", never a failure.
+
+    Raises:
+        OutputWriteError: If the folder cannot be created or the file cannot be written.
     """
     output_dir = Path(output_dir)
     try:

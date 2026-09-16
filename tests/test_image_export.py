@@ -18,6 +18,7 @@ from markitdown_gui.engine.converter import Converter, OcrOptions, write_output
 from markitdown_gui.engine.images import (
     ImageExporter,
     ImageOptions,
+    ImageOrigin,
     is_worth_exporting,
     sidecar_name,
 )
@@ -90,8 +91,8 @@ def test_identical_images_are_written_once(tmp_path):
     array = rng.integers(0, 255, (200, 200, 3), dtype=np.uint8)
     exporter = ImageExporter(tmp_path, "doc", EXPORT)
 
-    first = exporter.export_array(array, index=1)
-    repeats = [exporter.export_array(array, index=n) for n in range(2, 12)]
+    first = exporter.export_array(array, ImageOrigin(index=1))
+    repeats = [exporter.export_array(array, ImageOrigin(index=n)) for n in range(2, 12)]
 
     assert exporter.stats.written == 1
     assert exporter.stats.deduplicated == 10
@@ -114,7 +115,7 @@ def test_original_bytes_and_format_are_preserved(tmp_path):
     payload = buffer.getvalue()
 
     exporter = ImageExporter(tmp_path, "doc", EXPORT)
-    exported = exporter.export_bytes(payload, mime="image/jpeg", index=1)
+    exported = exporter.export_bytes(payload, ImageOrigin(index=1), mime="image/jpeg")
 
     assert exported.path.suffix == ".jpg"
     assert exported.path.read_bytes() == payload
@@ -130,7 +131,7 @@ def test_extension_follows_the_bytes_not_the_declared_type(tmp_path):
     rng = np.random.default_rng(4)
     Image.fromarray(rng.integers(0, 255, (200, 200, 3), dtype=np.uint8)).save(buffer, format="PNG")
     exporter = ImageExporter(tmp_path, "doc", EXPORT)
-    exported = exporter.export_bytes(buffer.getvalue(), mime="image/jpeg", index=1)
+    exported = exporter.export_bytes(buffer.getvalue(), ImageOrigin(index=1), mime="image/jpeg")
     assert exported.path.suffix == ".png"
 
 
@@ -260,7 +261,7 @@ def test_malicious_image_name_cannot_escape(tmp_path):
     rng = np.random.default_rng(5)
     array = rng.integers(0, 255, (200, 200, 3), dtype=np.uint8)
     exporter = ImageExporter(tmp_path / "out", "doc", EXPORT)
-    exported = exporter.export_array(array, caption="../../../evil")
+    exported = exporter.export_array(array, ImageOrigin(caption="../../../evil"))
 
     assert exported.path.parent == exporter.folder
     assert ".." not in exported.reference

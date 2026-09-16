@@ -1,97 +1,133 @@
-"""Directory scanning and conversion-time estimation.
+"""Directory scanning and prediction of conversion time.
 
-Two jobs, both in service of telling the user what will happen *before* they commit:
+Both exist so the user is told what will happen before committing to a conversion:
 
 * :func:`scan` sorts a selection into files that will convert and files that will not, with a
-  reason for each exclusion — so a folder containing unsupported types holds no surprises.
-* :func:`estimate_batch` predicts how long the job will take.
+  reason for each exclusion, so a folder containing unsupported types holds no surprises.
+* :func:`estimate_batch` predicts how long the work will take.
 
-**On estimation accuracy.** OCR dominates the runtime and whether a PDF page needs OCR is only
-knowable by looking at it. Rather than guess, we *sample* a few pages of each PDF and extrapolate.
-Sampling costs a fraction of a second and turns a wild guess into a reasonable one. Estimates are
-still presented as approximate, and the GUI replaces them with measured progress once a run
-starts.
+Recognition dominates runtime, and whether a PDF page needs recognition is knowable only by
+inspecting it. PDFs are therefore sampled and the result extrapolated, which costs a fraction of
+a second and produces a usable prediction. Estimates are approximate by design and are superseded
+by measured progress once a conversion starts.
 """
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .converter import IMAGE_EXTENSIONS, UNSUPPORTED_EXTENSIONS
+from .converter import IMAGE_EXTENSIONS, UNSUPPORTED_EXTENSIONS, OcrOptions
+from .images import ImageOptions
 from .safelog import get_logger
 
 _log = get_logger(__name__)
 
-#: Everything the engine can convert (specification §2.1).
+#: Every extension the engine converts.
 SUPPORTED_EXTENSIONS: frozenset[str] = frozenset(
     {
-        ".pdf",
-        ".docx",
-        ".pptx",
-        ".xlsx",
-        ".xls",
-        ".msg",
-        ".epub",
-        ".html",
-        ".htm",
-        ".xml",
-        ".rss",
-        ".ipynb",
-        ".csv",
-        ".tsv",
-        ".json",
-        ".txt",
-        ".md",
-        ".markdown",
-        ".zip",
+        ".pdf", ".docx", ".pptx", ".xlsx", ".xls", ".msg", ".epub",
+        ".html", ".htm", ".xml", ".rss", ".ipynb", ".csv", ".tsv",
+        ".json", ".txt", ".md", ".markdown", ".zip",
     }
     | IMAGE_EXTENSIONS
-)
+)  # fmt: skip
 
-# --- timing constants ------------------------------------------------------------------------
-# Calibrated from measured runs on the Phase 2 test corpus (4 August 2026, CPU only). These are
-# deliberately conservative: over-promising speed is worse than under-promising.
+# Timing constants, in seconds, measured on the reference corpus with CPU-only inference. They
+# are deliberately conservative: under-predicting the time a conversion takes is the more
+# disruptive error. See compliance/PERFORMANCE_REPORT.md for the measurements.
+STARTUP_SECONDS = 0.6
+PDF_ANALYSIS_PER_PAGE = 0.05
+PDF_TEXT_PER_PAGE = 0.05
+OCR_PER_PAGE = 1.20
+OCR_PER_FIGURE = 0.70
+TABLE_EXTRA_PER_FIGURE = 0.45
+CONTAINER_BASE = 0.15
+PLAIN_BASE = 0.02
+EXPORT_PER_IMAGE = 0.06
+EXPORT_PER_PAGE_IMAGE = 0.20
 
-STARTUP_SECONDS = 0.6  # one-off OCR model load per session
-PDF_ANALYSIS_PER_PAGE = 0.05  # text-layer coverage analysis
-PDF_TEXT_PER_PAGE = 0.05  # text-layer extraction
-OCR_PER_PAGE = 1.20  # full-page OCR at 300 dpi
-OCR_PER_FIGURE = 0.70  # OCR of one embedded image or page region
-TABLE_EXTRA_PER_FIGURE = 0.45  # additional cost when table recognition runs
-CONTAINER_BASE = 0.15  # DOCX/PPTX/XLSX parse
-PLAIN_BASE = 0.02  # CSV/JSON/TXT/HTML
-EXPORT_PER_IMAGE = 0.06  # encode and write one exported figure
-EXPORT_PER_PAGE_IMAGE = 0.20  # encode and write a full-page image (much larger)
-
-#: Pages sampled per PDF when predicting how much of it needs OCR.
+#: Pages sampled per PDF when predicting how much of it needs recognition.
 PDF_SAMPLE_PAGES = 5
 
-#: Above this many files, per-file sampling is skipped and averages are used instead, so that
-#: scanning a large folder stays responsive.
+#: Above this many files, per-file sampling is skipped and averages are used, so that scanning a
+#: large folder remains responsive.
 SAMPLING_FILE_LIMIT = 40
 
+#: Assumed proportion of pages needing recognition when a PDF is not sampled.
+_UNSAMPLED_OCR_FRACTION = 0.25
 
-@dataclass
+#: Assumed figures per page when a PDF is not sampled.
+_UNSAMPLED_FIGURES_PER_PAGE = 0.3
+
+#: Assumed bytes per embedded image, used to predict image count in container formats without
+#: parsing them, which would cost as much as converting them.
+_BYTES_PER_EMBEDDED_IMAGE = 400_000
+
+#: Upper bound on predicted embedded images in a container format.
+_MAX_PREDICTED_IMAGES = 40
+
+#: Container formats whose embedded images are predicted from file size.
+_CONTAINER_EXTENSIONS = frozenset({".docx", ".pptx", ".xlsx", ".xls", ".epub", ".msg", ".zip"})
+
+
+@dataclass(frozen=True)
 class SkippedFile:
+    """A file that will not be converted, and why."""
+
     path: Path
     reason: str
 
 
 @dataclass
 class ScanResult:
-    """What a selection contains, from the user's point of view."""
+    """The contents of a selection, from the user's point of view."""
 
+    #: Files that will be converted.
     files: list[Path] = field(default_factory=list)
+    #: Files that will not be converted, each with a reason.
     skipped: list[SkippedFile] = field(default_factory=list)
 
     @property
     def total(self) -> int:
+        """Return the total number of files considered."""
         return len(self.files) + len(self.skipped)
 
 
+@dataclass
+class Estimate:
+    """A predicted amount of work."""
+
+    #: Predicted duration in seconds.
+    seconds: float
+    #: Total pages across the estimated documents.
+    pages: int = 0
+    #: Pages predicted to need full-page recognition.
+    ocr_pages: int = 0
+    #: Figures predicted to need recognition or export.
+    figures: int = 0
+
+    def __add__(self, other: Estimate) -> Estimate:
+        """Return the sum of two estimates."""
+        return Estimate(
+            seconds=self.seconds + other.seconds,
+            pages=self.pages + other.pages,
+            ocr_pages=self.ocr_pages + other.ocr_pages,
+            figures=self.figures + other.figures,
+        )
+
+
 def _skip_reason(path: Path) -> str | None:
-    """Why *path* will not be converted, or ``None`` if it will be."""
+    """Return why *path* will not be converted.
+
+    Args:
+        path: File to assess.
+
+    Returns:
+        The reason, or None if the file will be converted. None therefore means "convertible",
+        not "unknown".
+    """
     suffix = path.suffix.lower()
     if suffix in UNSUPPORTED_EXTENSIONS:
         return UNSUPPORTED_EXTENSIONS[suffix]
@@ -106,7 +142,15 @@ def _skip_reason(path: Path) -> str | None:
 
 
 def scan(targets: list[Path] | Path, *, recursive: bool = True) -> ScanResult:
-    """Sort a file, folder, or list of both into convertible and skipped files."""
+    """Sort a selection into convertible and skipped files.
+
+    Args:
+        targets: A file, a folder, or a list of either.
+        recursive: Whether folders are searched recursively.
+
+    Returns:
+        The convertible and skipped files, each list sorted by path and free of duplicates.
+    """
     if isinstance(targets, Path):
         targets = [targets]
 
@@ -133,56 +177,44 @@ def scan(targets: list[Path] | Path, *, recursive: bool = True) -> ScanResult:
         elif target.is_file():
             consider(target)
 
-    result.files.sort(key=lambda p: str(p).lower())
-    result.skipped.sort(key=lambda s: str(s.path).lower())
+    result.files.sort(key=lambda path: str(path).lower())
+    result.skipped.sort(key=lambda skipped: str(skipped.path).lower())
     return result
 
 
-# --- estimation --------------------------------------------------------------------------------
-
-
-@dataclass
-class Estimate:
-    seconds: float
-    pages: int = 0
-    ocr_pages: int = 0
-    figures: int = 0
-
-    def __add__(self, other: Estimate) -> Estimate:
-        return Estimate(
-            seconds=self.seconds + other.seconds,
-            pages=self.pages + other.pages,
-            ocr_pages=self.ocr_pages + other.ocr_pages,
-            figures=self.figures + other.figures,
-        )
-
-
 def _pdf_page_count(path: Path) -> int:
-    from .ocr import raster
+    """Return a PDF's page count, or 0 if it cannot be read."""
+    from .ocr import raster  # noqa: PLC0415  (deferred: heavy optional dependency)
 
     try:
         return raster.page_count(path)
-    except Exception:
+    except Exception:  # noqa: BLE001  (contained: estimation must not fail a scan)
         return 0
 
 
 def _sample_ocr_fraction(path: Path, page_count: int) -> tuple[float, float]:
-    """Sample a PDF to predict what fraction of pages need OCR.
+    """Sample a PDF to predict how much of it needs recognition.
 
-    Returns ``(ocr_page_fraction, figures_per_page)``. Falls back to a pessimistic assumption if
-    the file cannot be sampled, since under-estimating time is the more annoying failure.
+    Args:
+        path: PDF to sample.
+        page_count: Total pages in the document.
+
+    Returns:
+        ``(fraction_of_pages_needing_recognition, figures_per_page)``. If the document cannot be
+        sampled, a pessimistic result is returned, because under-predicting time is the more
+        disruptive error.
     """
-    import pdfplumber
+    import pdfplumber  # noqa: PLC0415  (deferred: heavy optional dependency)
 
-    from .coverage import HIGH_CHAR_THRESHOLD, MIN_IMAGE_DIMENSION
+    from .coverage import HIGH_CHAR_THRESHOLD, MIN_IMAGE_DIMENSION  # noqa: PLC0415
 
     sample_size = min(PDF_SAMPLE_PAGES, page_count)
     if sample_size <= 0:
         return 1.0, 0.0
 
-    # Spread the sample across the document; front matter is often unrepresentative.
+    # The sample is spread across the document because front matter is often unrepresentative.
     step = max(1, page_count // sample_size)
-    indices = [min(i * step, page_count - 1) for i in range(sample_size)]
+    indices = [min(index * step, page_count - 1) for index in range(sample_size)]
 
     needs_ocr = 0
     figures = 0
@@ -193,28 +225,25 @@ def _sample_ocr_fraction(path: Path, page_count: int) -> tuple[float, float]:
                 try:
                     page = pdf.pages[index]
                     text = page.extract_text() or ""
-                    page_needs_ocr = len(text.strip()) < HIGH_CHAR_THRESHOLD
-                    if page_needs_ocr:
+                    if len(text.strip()) < HIGH_CHAR_THRESHOLD:
                         needs_ocr += 1
                     else:
-                        # Only count figures on pages that will NOT get full-page OCR. A scanned
-                        # page is itself one big image; counting it as a figure too would
-                        # charge for the same work twice.
+                        # Figures are counted only on pages that will not receive full-page
+                        # recognition. A scanned page is itself one large image, and counting it
+                        # as a figure as well would charge twice for the same work.
                         for image in page.images or []:
                             width = float(image.get("x1", 0)) - float(image.get("x0", 0))
                             height = float(image.get("bottom", 0)) - float(image.get("top", 0))
                             if width >= MIN_IMAGE_DIMENSION and height >= MIN_IMAGE_DIMENSION:
                                 figures += 1
                     sampled += 1
-                except Exception:
+                except Exception:  # noqa: BLE001  (contained: one page must not fail the sample)
                     needs_ocr += 1
                     sampled += 1
                 finally:
-                    try:
+                    with suppress(Exception):
                         pdf.pages[index].close()
-                    except Exception:
-                        pass
-    except Exception:
+    except Exception:  # noqa: BLE001  (contained: estimation must not fail a scan)
         return 1.0, 0.0
 
     if sampled == 0:
@@ -222,94 +251,127 @@ def _sample_ocr_fraction(path: Path, page_count: int) -> tuple[float, float]:
     return needs_ocr / sampled, figures / sampled
 
 
-def estimate_file(path: Path, options, images=None, *, sample: bool = True) -> Estimate:
+def _estimate_pdf(
+    path: Path, options: OcrOptions, images: ImageOptions, *, sample: bool
+) -> Estimate:
+    """Estimate conversion time for a PDF."""
+    pages = _pdf_page_count(path)
+    if pages == 0:
+        return Estimate(seconds=1.0)
+
+    # Without recognition or export, no analysis pass runs at all.
+    if not options.enabled and not images.export:
+        return Estimate(seconds=pages * PDF_TEXT_PER_PAGE, pages=pages)
+
+    base = pages * (PDF_ANALYSIS_PER_PAGE + PDF_TEXT_PER_PAGE)
+    if sample:
+        fraction, figures_per_page = _sample_ocr_fraction(path, pages)
+    else:
+        fraction, figures_per_page = _UNSAMPLED_OCR_FRACTION, _UNSAMPLED_FIGURES_PER_PAGE
+
+    if not options.enabled:
+        # Export without recognition still requires the analysis pass to locate regions.
+        figures = round(pages * figures_per_page)
+        seconds = base + figures * EXPORT_PER_IMAGE
+        if images.export_pages:
+            seconds += round(pages * fraction) * EXPORT_PER_PAGE_IMAGE
+        return Estimate(seconds=seconds, pages=pages, figures=figures)
+
+    if options.mode == "force":
+        ocr_pages, figures = pages, 0
+    else:
+        ocr_pages = round(pages * fraction)
+        figures = round(pages * figures_per_page)
+
+    seconds = base + ocr_pages * OCR_PER_PAGE + figures * OCR_PER_FIGURE
+    if options.tables:
+        seconds += figures * TABLE_EXTRA_PER_FIGURE
+    if images.export:
+        seconds += figures * EXPORT_PER_IMAGE
+        if images.export_pages:
+            seconds += ocr_pages * EXPORT_PER_PAGE_IMAGE
+    return Estimate(seconds=seconds, pages=pages, ocr_pages=ocr_pages, figures=figures)
+
+
+def _estimate_image(options: OcrOptions, images: ImageOptions) -> Estimate:
+    """Estimate conversion time for a standalone image."""
+    if not options.enabled:
+        return Estimate(seconds=PLAIN_BASE + (EXPORT_PER_IMAGE if images.export else 0.0))
+    seconds = OCR_PER_FIGURE + (TABLE_EXTRA_PER_FIGURE if options.tables else 0.0)
+    if images.export:
+        seconds += EXPORT_PER_IMAGE
+    return Estimate(seconds=seconds, figures=1)
+
+
+def _estimate_container(path: Path, options: OcrOptions, images: ImageOptions) -> Estimate:
+    """Estimate conversion time for a container format."""
+    seconds = CONTAINER_BASE
+    figures = 0
+    if options.enabled or images.export:
+        try:
+            figures = min(
+                _MAX_PREDICTED_IMAGES, int(path.stat().st_size / _BYTES_PER_EMBEDDED_IMAGE)
+            )
+        except OSError:
+            figures = 0
+        if options.enabled:
+            seconds += figures * OCR_PER_FIGURE
+            if options.tables:
+                seconds += figures * TABLE_EXTRA_PER_FIGURE
+        if images.export:
+            seconds += figures * EXPORT_PER_IMAGE
+    return Estimate(seconds=seconds, figures=figures)
+
+
+def estimate_file(
+    path: Path,
+    options: OcrOptions,
+    images: ImageOptions | None = None,
+    *,
+    sample: bool = True,
+) -> Estimate:
     """Estimate conversion time for one file.
 
-    *options* is an :class:`~.converter.OcrOptions`; *images* an
-    :class:`~.images.ImageOptions`.
-    """
-    from .images import ImageOptions
+    Args:
+        path: File to estimate.
+        options: Recognition settings.
+        images: Image handling settings. Defaults to placeholder handling.
+        sample: Whether PDFs may be sampled to improve the prediction.
 
+    Returns:
+        The predicted work. Never negative.
+    """
     images = images or ImageOptions()
     suffix = path.suffix.lower()
 
     if suffix == ".pdf":
-        pages = _pdf_page_count(path)
-        if pages == 0:
-            return Estimate(seconds=1.0)
-
-        base = pages * (PDF_ANALYSIS_PER_PAGE + PDF_TEXT_PER_PAGE)
-        if not options.enabled and not images.export:
-            # Fast path: no analysis pass at all (see Converter._convert_pdf_text_only).
-            return Estimate(seconds=pages * PDF_TEXT_PER_PAGE, pages=pages)
-
-        if not options.enabled:
-            # Export without OCR still needs the analysis pass to locate figure regions.
-            fraction, figures_per_page = (
-                _sample_ocr_fraction(path, pages) if sample else (0.25, 0.3)
-            )
-            figures = round(pages * figures_per_page)
-            seconds = base + figures * EXPORT_PER_IMAGE
-            if images.export_pages:
-                seconds += round(pages * fraction) * EXPORT_PER_PAGE_IMAGE
-            return Estimate(seconds=seconds, pages=pages, figures=figures)
-
-        if options.mode == "force":
-            ocr_pages, figures = pages, 0
-        elif sample:
-            fraction, figures_per_page = _sample_ocr_fraction(path, pages)
-            ocr_pages = round(pages * fraction)
-            figures = round(pages * figures_per_page)
-        else:
-            # Unsampled fallback: assume a quarter of pages need OCR.
-            ocr_pages, figures = round(pages * 0.25), 0
-
-        seconds = base + ocr_pages * OCR_PER_PAGE + figures * OCR_PER_FIGURE
-        if options.tables:
-            seconds += figures * TABLE_EXTRA_PER_FIGURE
-        if images.export:
-            seconds += figures * EXPORT_PER_IMAGE
-            if images.export_pages:
-                seconds += ocr_pages * EXPORT_PER_PAGE_IMAGE
-        return Estimate(seconds=seconds, pages=pages, ocr_pages=ocr_pages, figures=figures)
-
+        return _estimate_pdf(path, options, images, sample=sample)
     if suffix in IMAGE_EXTENSIONS:
-        if not options.enabled:
-            return Estimate(seconds=PLAIN_BASE + (EXPORT_PER_IMAGE if images.export else 0.0))
-        seconds = OCR_PER_FIGURE + (TABLE_EXTRA_PER_FIGURE if options.tables else 0.0)
-        if images.export:
-            seconds += EXPORT_PER_IMAGE
-        return Estimate(seconds=seconds, figures=1)
-
-    if suffix in {".docx", ".pptx", ".xlsx", ".xls", ".epub", ".msg", ".zip"}:
-        seconds = CONTAINER_BASE
-        figures = 0
-        if options.enabled or images.export:
-            # Embedded images are only countable by parsing the file, which costs as much as
-            # converting it. Scale a guess by file size instead: roughly one image per 400 KB.
-            try:
-                figures = min(40, int(path.stat().st_size / 400_000))
-            except OSError:
-                figures = 0
-            if options.enabled:
-                seconds += figures * OCR_PER_FIGURE
-                if options.tables:
-                    seconds += figures * TABLE_EXTRA_PER_FIGURE
-            if images.export:
-                seconds += figures * EXPORT_PER_IMAGE
-        return Estimate(seconds=seconds, figures=figures)
-
+        return _estimate_image(options, images)
+    if suffix in _CONTAINER_EXTENSIONS:
+        return _estimate_container(path, options, images)
     return Estimate(seconds=PLAIN_BASE)
 
 
-def estimate_batch(paths: list[Path], options, images=None) -> Estimate:
-    """Estimate a whole job, including one-off OCR startup."""
+def estimate_batch(
+    paths: list[Path], options: OcrOptions, images: ImageOptions | None = None
+) -> Estimate:
+    """Estimate conversion time for a set of files, including one-off model loading.
+
+    Args:
+        paths: Files to estimate.
+        options: Recognition settings.
+        images: Image handling settings. Defaults to placeholder handling.
+
+    Returns:
+        The predicted work for the whole set.
+    """
     sample = len(paths) <= SAMPLING_FILE_LIMIT
     total = Estimate(seconds=0.0)
     for path in paths:
         try:
             total = total + estimate_file(path, options, images, sample=sample)
-        except Exception:
+        except Exception:  # noqa: BLE001  (contained: one file must not fail the estimate)
             total = total + Estimate(seconds=1.0)
 
     if options.enabled and (total.ocr_pages or total.figures):
@@ -318,21 +380,39 @@ def estimate_batch(paths: list[Path], options, images=None) -> Estimate:
 
 
 def format_duration(seconds: float) -> str:
-    """Human phrasing for an estimate. Deliberately vague — it is a prediction, not a promise."""
+    """Express a duration in approximate, readable terms.
+
+    Deliberately vague: the value is a prediction, not a commitment.
+
+    Args:
+        seconds: Duration to express.
+
+    Returns:
+        A phrase such as ``about 4 minutes``.
+    """
     if seconds < 3:
         return "a moment"
     if seconds < 55:
-        # Round to the nearest 5, but never down to zero for a non-trivial job.
-        return f"about {max(5, int(round(seconds / 5.0) * 5))} seconds"
+        # Rounded to the nearest five, but never down to zero for a non-trivial job.
+        return f"about {max(5, round(seconds / 5) * 5)} seconds"
     if seconds < 90:
         return "about a minute"
     if seconds < 3600:
-        minutes = seconds / 60.0
-        if minutes < 10:
-            halves = round(minutes * 2) / 2
-            return f"about {halves:g} minutes"
-        return f"about {int(round(minutes))} minutes"
-    hours = seconds / 3600.0
+        return _format_minutes(seconds / 60.0)
+    return _format_hours(seconds / 3600.0)
+
+
+def _format_minutes(minutes: float) -> str:
+    """Express a duration under an hour, to the nearest half minute below ten."""
+    if minutes < 10:
+        return f"about {round(minutes * 2) / 2:g} minutes"
+    return f"about {round(minutes)} minutes"
+
+
+def _format_hours(hours: float) -> str:
+    """Express a duration of an hour or more."""
+    if hours < 1.25:
+        return "about an hour"
     if hours < 2:
-        return "about an hour" if hours < 1.25 else "about 1.5 hours"
+        return "about 1.5 hours"
     return f"about {hours:.0f} hours"

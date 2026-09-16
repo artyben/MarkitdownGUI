@@ -1,16 +1,16 @@
-"""Merging OCR output into MarkItDown output.
+"""Combination of recognised text with text extracted from a document.
 
-Core principle: **OCR is additive and never degrades the extracted result.** Where a text layer
-exists it stays authoritative; OCR only fills gaps the text layer cannot cover.
+Recognition is additive: extracted text remains authoritative and is never replaced. Recognition
+fills only the gaps extraction cannot cover.
 
-Two merge paths:
+Two merge paths exist:
 
-* **PDF** — page-oriented. Coverage analysis decides per page whether OCR covers the whole page
-  or only its image regions (see :mod:`..coverage`).
-* **Container formats** (DOCX, PPTX, XLSX, EPub, HTML) — MarkItDown already emits every embedded
-  image as a Markdown image reference. We OCR each one and inject the result immediately after
-  the reference, so placement is correct by construction and one implementation covers every
-  such format.
+* **PDF.** Page-oriented. Coverage analysis decides, per page, whether recognition covers the
+  whole page or only its image regions. See :mod:`markitdown_gui.engine.coverage`.
+* **Container formats** such as DOCX, PPTX, XLSX, EPub and HTML. The converter emits every
+  embedded image as a Markdown image reference, so recognised text is injected immediately after
+  the reference it belongs to. Position is therefore correct by construction and one
+  implementation serves every such format.
 """
 
 from __future__ import annotations
@@ -19,13 +19,21 @@ import base64
 import re
 from dataclasses import dataclass
 
-from ..safelog import get_logger
 from .engine import OcrLine, lines_to_text
 
-_log = get_logger(__name__)
-
+#: Opening delimiter of a recognised-content block, formatted with its attributes.
 BEGIN_MARK = "<!-- ocr:begin{attrs} -->"
+
+#: Closing delimiter of a recognised-content block.
 END_MARK = "<!-- ocr:end -->"
+
+#: Shortest normalised string compared when suppressing duplicates. Shorter fragments collide by
+#: coincidence, and discarding real content is worse than retaining a duplicate.
+_MIN_DUPLICATE_LENGTH = 8
+
+_NORMALISE = re.compile(r"[^a-z0-9]+")
+_IMAGE_REF = re.compile(r"!\[(?P<alt>[^\]]*)\]\((?P<target>[^)]*)\)")
+_DATA_URI = re.compile(r"^data:(?P<mime>image/[\w.+-]+);base64,(?P<payload>.+)$", re.DOTALL)
 
 
 def format_block(
@@ -36,11 +44,22 @@ def format_block(
     figure: int | None = None,
     is_table: bool = False,
 ) -> str:
-    """Wrap OCR-derived content for insertion into the document.
+    """Wrap recognised content for insertion into a document.
 
-    When *mark* is enabled (the default) the block is delimited and labelled. Provenance matters:
-    OCR has a real error rate on poor scans, and a reader — human or machine — should be able to
-    tell recognised text from extracted text.
+    When *mark* is enabled the block is delimited and labelled, so recognised text can be
+    distinguished from extracted text. Recognition has a non-zero error rate on poor scans, and
+    the distinction is material to a reader.
+
+    Args:
+        content: Recognised content to wrap.
+        mark: Whether to delimit and label the block.
+        page: 1-based page number, if the content came from a page.
+        figure: 1-based figure number within the page, if applicable.
+        is_table: Whether *content* is a Markdown table. Tables are not blockquoted, because a
+            blockquoted table does not render as a table.
+
+    Returns:
+        The wrapped content, or an empty string if *content* is empty or whitespace.
     """
     content = content.strip()
     if not content:
@@ -55,37 +74,41 @@ def format_block(
     if figure is not None:
         attrs += f" figure={figure}"
 
-    label = "Table — OCR extracted" if is_table else "OCR extracted text"
-    if page is not None and figure is None:
-        label = f"Page {page} — OCR extracted text"
-    elif figure is not None:
+    if figure is not None:
         label = f"Figure — OCR extracted{' table' if is_table else ' text'}"
+    elif page is not None:
+        label = f"Page {page} — OCR extracted text"
+    else:
+        label = "Table — OCR extracted" if is_table else "OCR extracted text"
 
     if is_table:
-        # A Markdown table must not be blockquoted or it stops rendering as a table.
         body = f"**[{label}]**\n\n{content}"
     else:
-        body = "\n".join(f"> {line}" if line.strip() else ">" for line in content.splitlines())
-        body = f"> **[{label}]**\n>\n{body}"
+        quoted = "\n".join(f"> {line}" if line.strip() else ">" for line in content.splitlines())
+        body = f"> **[{label}]**\n>\n{quoted}"
 
     return f"{BEGIN_MARK.format(attrs=attrs)}\n{body}\n{END_MARK}"
 
 
-# --- duplicate suppression -------------------------------------------------------------------
-
-_NORMALISE = re.compile(r"[^a-z0-9]+")
-
-
 def _normalise(text: str) -> str:
+    """Reduce *text* to lowercase alphanumerics for comparison."""
     return _NORMALISE.sub("", text.lower())
 
 
 def suppress_duplicates(lines: list[OcrLine], existing_text: str) -> list[OcrLine]:
-    """Drop OCR lines whose content already appears in the extracted text.
+    """Discard recognised lines whose content already appears in extracted text.
 
-    Only needed in MIXED and Force modes. In Auto mode on a HIGH-coverage page, OCR is confined
-    to image regions, so there is nothing to deduplicate by construction — which is why this is
-    a narrow safety net rather than the primary mechanism.
+    Required only where recognition covers a region that extraction also covered. Where
+    recognition is confined to image regions of a page with usable text, nothing overlaps and
+    this is not needed.
+
+    Args:
+        lines: Recognised lines to filter.
+        existing_text: Text already extracted from the same region.
+
+    Returns:
+        The lines not already present in *existing_text*. Returns *lines* unchanged when
+        *existing_text* is empty.
     """
     if not existing_text or not lines:
         return lines
@@ -97,47 +120,48 @@ def suppress_duplicates(lines: list[OcrLine], existing_text: str) -> list[OcrLin
     kept: list[OcrLine] = []
     for line in lines:
         needle = _normalise(line.text)
-        # Very short fragments match by coincidence; keep them rather than lose content.
-        if len(needle) >= 8 and needle in haystack:
+        if len(needle) >= _MIN_DUPLICATE_LENGTH and needle in haystack:
             continue
         kept.append(line)
     return kept
 
 
-# --- container formats: inject after embedded image references --------------------------------
-
-#: Matches Markdown image references, capturing data URIs and plain paths alike.
-_IMAGE_REF = re.compile(r"!\[(?P<alt>[^\]]*)\]\((?P<target>[^)]*)\)")
-_DATA_URI = re.compile(r"^data:(?P<mime>image/[\w.+-]+);base64,(?P<payload>.+)$", re.DOTALL)
-
-
 @dataclass(frozen=True)
 class EmbeddedImage:
+    """An image embedded in Markdown as a data URI."""
+
+    #: Offset of the start of the image reference in the source Markdown.
     start: int
+    #: Offset of the end of the image reference in the source Markdown.
     end: int
+    #: Decoded image bytes.
     data: bytes
+    #: MIME type declared by the data URI.
     mime: str
+    #: Alt text from the image reference.
     alt: str
 
 
 def embedded_images(markdown: str) -> list[EmbeddedImage]:
-    """Find embedded images in Markdown, with their offsets, bytes and declared type.
+    """Find images embedded in *markdown* as data URIs.
 
-    Only data-URI images are returned. A reference to an external file cannot be resolved
-    offline and, critically, must never be fetched — doing so would be a network access.
+    Only data URIs are returned. A reference to an external file cannot be resolved offline and
+    must never be fetched, because doing so would constitute network access.
 
-    The MIME type is carried so that an exported image can keep its original format: re-encoding
-    a JPEG as PNG would be both lossy and larger.
+    Args:
+        markdown: Markdown to scan.
+
+    Returns:
+        The embedded images in document order. Empty if there are none.
     """
     found: list[EmbeddedImage] = []
     for match in _IMAGE_REF.finditer(markdown):
-        target = match.group("target").strip()
-        data_match = _DATA_URI.match(target)
+        data_match = _DATA_URI.match(match.group("target").strip())
         if not data_match:
             continue
         try:
             payload = base64.b64decode(data_match.group("payload"), validate=False)
-        except Exception:
+        except ValueError:
             continue
         if payload:
             found.append(
@@ -153,10 +177,17 @@ def embedded_images(markdown: str) -> list[EmbeddedImage]:
 
 
 def replace_ranges(markdown: str, replacements: dict[tuple[int, int], str]) -> str:
-    """Replace ``(start, end)`` spans with new text, applied right-to-left.
+    """Replace spans of *markdown* with new text.
 
-    Used to swap a base64 image reference for one pointing at an exported file. Working
-    backwards keeps the earlier offsets valid as the string changes length.
+    Applied from the end of the document backwards, so offsets earlier in the document remain
+    valid as the string changes length.
+
+    Args:
+        markdown: Markdown to modify.
+        replacements: Mapping of ``(start, end)`` span to replacement text.
+
+    Returns:
+        The modified Markdown. Returns *markdown* unchanged if *replacements* is empty.
     """
     for start, end in sorted(replacements, key=lambda span: span[0], reverse=True):
         markdown = markdown[:start] + replacements[(start, end)] + markdown[end:]
@@ -164,13 +195,17 @@ def replace_ranges(markdown: str, replacements: dict[tuple[int, int], str]) -> s
 
 
 def inject_after_images(markdown: str, blocks: dict[int, str]) -> str:
-    """Insert OCR blocks after their corresponding image references.
+    """Insert blocks after the image references they describe.
 
-    *blocks* maps the end offset of an image reference to the text to insert there. Applied in
-    reverse offset order so that earlier offsets stay valid.
+    Applied from the end of the document backwards, so earlier offsets remain valid.
+
+    Args:
+        markdown: Markdown to modify.
+        blocks: Mapping of image-reference end offset to the text to insert there.
+
+    Returns:
+        The modified Markdown. Returns *markdown* unchanged if *blocks* is empty.
     """
-    if not blocks:
-        return markdown
     for end in sorted(blocks, reverse=True):
         block = blocks[end]
         if block:
@@ -179,37 +214,53 @@ def inject_after_images(markdown: str, blocks: dict[int, str]) -> str:
 
 
 def strip_data_uris(markdown: str) -> str:
-    """Replace base64 image payloads with a short placeholder.
+    """Replace embedded image payloads with a short placeholder.
 
-    Data URIs are requested so that embedded images can be OCR'd (see
-    :func:`embedded_images`). Once that is done the payloads serve no purpose and would inflate
-    the output enormously — a deck with a dozen screenshots can run to tens of megabytes of
-    base64. The alt text is preserved so the image's position and description remain visible.
+    Data URIs are requested from the converter so that embedded images can be recognised or
+    exported. Once that is done the payloads serve no purpose and would inflate the output
+    substantially. Alt text is preserved so the image's position and description remain.
+
+    Args:
+        markdown: Markdown to modify.
+
+    Returns:
+        The Markdown with every data URI replaced by a placeholder reference.
     """
 
     def replace(match: re.Match[str]) -> str:
-        target = match.group("target").strip()
-        if not _DATA_URI.match(target):
+        if not _DATA_URI.match(match.group("target").strip()):
             return match.group(0)
         alt = match.group("alt").strip()
-        return f"![{alt}](embedded-image)" if alt else "![](embedded-image)"
+        return f"![{alt}](embedded-image)"
 
     return _IMAGE_REF.sub(replace, markdown)
 
 
 def assemble_pdf(page_parts: list[tuple[int, str, str]]) -> str:
-    """Assemble per-page ``(page_number, extracted_text, ocr_block)`` into one document.
+    """Assemble per-page content into one document.
 
-    Page order is preserved; empty parts are dropped so a blank page does not leave a gap.
+    Args:
+        page_parts: Tuples of ``(page_number, extracted_text, recognised_block)`` in page order.
+
+    Returns:
+        The assembled Markdown. Pages contributing no content are omitted, so a blank page does
+        not leave a gap.
     """
     chunks: list[str] = []
-    for _page, extracted, ocr_block in page_parts:
-        section = "\n\n".join(part for part in (extracted.strip(), ocr_block.strip()) if part)
+    for _page, extracted, recognised in page_parts:
+        section = "\n\n".join(part for part in (extracted.strip(), recognised.strip()) if part)
         if section:
             chunks.append(section)
     return "\n\n".join(chunks)
 
 
 def ocr_text_of(lines: list[OcrLine]) -> str:
-    """Readable text for a set of recognised lines, preserving visual row order."""
+    """Return recognised lines as text in visual reading order.
+
+    Args:
+        lines: Recognised lines.
+
+    Returns:
+        The assembled text. Empty if *lines* is empty.
+    """
     return lines_to_text(lines)

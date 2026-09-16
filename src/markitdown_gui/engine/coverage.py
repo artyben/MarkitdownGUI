@@ -1,12 +1,14 @@
-"""Per-page text-layer coverage analysis.
+"""Analysis of how much usable text each page of a PDF already contains.
 
-This is what makes OCR *additive* rather than duplicative. For each PDF page we ask: does a
-usable text layer already exist? The answer decides whether OCR runs on the whole page, on the
-image regions only, or on the whole page with duplicate suppression.
+The result determines whether recognition runs over a whole page, over its image regions only, or
+not at all, so that recognition adds content rather than duplicating it.
 
-Deciding per page rather than per document matters in practice: a report with 40 typeset pages
-and 3 scanned appendix pages is extremely common, and a document-level decision handles it badly
-either way.
+The decision is taken per page rather than per document. A report of typeset pages with a small
+number of scanned appendix pages is common, and a document-level decision handles it poorly in
+either direction.
+
+Page text is retained on the result so the conversion pass does not parse the document a second
+time.
 """
 
 from __future__ import annotations
@@ -14,47 +16,81 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from .errors import CorruptFileError, PasswordProtectedError
 from .safelog import get_logger
 
+if TYPE_CHECKING:
+    from pdfplumber.page import Page
+
 _log = get_logger(__name__)
+
+#: A typeset A4 page holds roughly 2,000 to 3,000 characters. These thresholds are deliberately
+#: generous: treating a sparse page as MIXED costs a little time, whereas treating a scan as HIGH
+#: loses its content entirely.
+HIGH_CHAR_THRESHOLD = 200
+NONE_CHAR_THRESHOLD = 20
+
+#: Image regions smaller than this on either side, in PDF points, are excluded. Below it, regions
+#: are bullets, rules, logos and separators rather than content.
+MIN_IMAGE_DIMENSION = 40.0
+
+#: A primitive spanning this proportion of the page is a border or a rule, not part of a diagram.
+_FURNITURE_SPAN = 0.9
+
+#: Vector primitives within this distance, in PDF points, are treated as one diagram.
+_CLUSTER_GAP = 24.0
+
+#: Minimum number of primitives in a cluster for it to be considered a diagram. Fewer than this
+#: is a rule or a box drawn around a paragraph.
+_MIN_PRIMITIVES = 4
+
+#: Minimum size, in PDF points, of a cluster on either side for it to be considered a diagram.
+_MIN_DIAGRAM_SIDE = 72.0
+
+#: Maximum thickness, in PDF points, at which a full-width primitive is treated as a rule.
+_RULE_THICKNESS = 2.0
 
 
 class Coverage(Enum):
     """How much usable text a page's own text layer provides."""
 
-    HIGH = "high"  # Text layer is authoritative; OCR image regions only.
-    MIXED = "mixed"  # Some text, but sparse; OCR the page and suppress duplicates.
-    NONE = "none"  # A scan. Full-page OCR.
-
-
-#: A typeset A4 page holds roughly 2,000-3,000 characters. These thresholds are deliberately
-#: generous: misclassifying a sparse page as MIXED costs a little time, whereas misclassifying
-#: a scan as HIGH loses its content entirely.
-HIGH_CHAR_THRESHOLD = 200
-NONE_CHAR_THRESHOLD = 20
+    #: Text layer is authoritative. Recognition is confined to image regions.
+    HIGH = "high"
+    #: Some text, but sparse. Recognition covers the page, with duplicates suppressed.
+    MIXED = "mixed"
+    #: No usable text. The page is a scan and recognition covers the whole page.
+    NONE = "none"
 
 
 @dataclass
 class PageAnalysis:
-    page_number: int  # 1-based
+    """The outcome of analysing one page."""
+
+    #: 1-based page number.
+    page_number: int
+    #: Number of characters extracted from the page.
     char_count: int
+    #: Classification derived from :attr:`char_count`.
     coverage: Coverage
-    #: Image bounding boxes in PDF points (x0, top, x1, bottom).
+    #: Image bounding boxes as ``(x0, top, x1, bottom)`` in PDF points.
     image_boxes: list[tuple[float, float, float, float]] = field(default_factory=list)
-    #: The page's extracted text, retained so the conversion pass does not have to parse the
-    #: document a second time. A few kilobytes per page — far cheaper than keeping a pdfplumber
-    #: document open across a long conversion, which accumulates several MB per page.
+    #: Text extracted from the page, retained so the conversion pass need not parse the document
+    #: again. A few kilobytes per page, against several megabytes per page for holding an open
+    #: document across a long conversion.
     text: str = ""
-    #: Regions that look like vector diagrams (experimental — see :func:`diagram_boxes`).
+    #: Regions that appear to be vector diagrams. Populated only when requested.
     diagram_boxes: list[tuple[float, float, float, float]] = field(default_factory=list)
 
     @property
     def needs_full_page_ocr(self) -> bool:
+        """Return whether recognition should cover the whole page rather than its regions."""
         return self.coverage in (Coverage.NONE, Coverage.MIXED)
 
 
 def _classify(char_count: int) -> Coverage:
+    """Classify a page by the number of characters extracted from it."""
     if char_count >= HIGH_CHAR_THRESHOLD:
         return Coverage.HIGH
     if char_count <= NONE_CHAR_THRESHOLD:
@@ -62,38 +98,21 @@ def _classify(char_count: int) -> Coverage:
     return Coverage.MIXED
 
 
-#: Ignore image regions smaller than this (points). Filters out bullets, rules, logos and
-#: separator graphics, which produce noise rather than content.
-MIN_IMAGE_DIMENSION = 40.0
+def _image_boxes(page: Page) -> list[tuple[float, float, float, float]]:
+    """Return the bounding boxes of image objects on *page*, excluding small decorations."""
+    boxes: list[tuple[float, float, float, float]] = []
+    for image in page.images or []:
+        x0 = float(image.get("x0", 0))
+        x1 = float(image.get("x1", 0))
+        top = float(image.get("top", 0))
+        bottom = float(image.get("bottom", 0))
+        if (x1 - x0) >= MIN_IMAGE_DIMENSION and (bottom - top) >= MIN_IMAGE_DIMENSION:
+            boxes.append((x0, top, x1, bottom))
+    return boxes
 
 
-# --- vector diagram detection (experimental) ---------------------------------------------------
-#
-# page.images finds only *raster* image objects. A flowchart drawn with vector shapes — the
-# common case when a diagram is exported from PowerPoint or Visio — contains no image object at
-# all, so nothing would be found. Those are exactly the diagrams worth extracting.
-#
-# The approach: take the page's rectangles, lines and curves, discard the ones that are page
-# furniture, and merge what remains into clusters. A cluster of several primitives in a compact
-# area is very likely a diagram.
-#
-# This is a heuristic and is exposed as an experimental, off-by-default option. False positives
-# (table rules, header underlines, decorative borders) are expected on some layouts.
-
-#: A primitive spanning nearly the full page is a border or a rule, not part of a diagram.
-_FURNITURE_SPAN = 0.9
-
-#: Primitives closer than this (points) are treated as belonging to the same diagram.
-_CLUSTER_GAP = 24.0
-
-#: A diagram is made of several strokes; one or two is a rule or a box around a paragraph.
-_MIN_PRIMITIVES = 4
-
-#: Reject clusters smaller than this on either side (points).
-_MIN_DIAGRAM_SIDE = 72.0
-
-
-def _primitive_boxes(page) -> list[tuple[float, float, float, float]]:
+def _primitive_boxes(page: Page) -> list[tuple[float, float, float, float]]:
+    """Return bounding boxes of vector primitives on *page*, excluding page furniture."""
     boxes: list[tuple[float, float, float, float]] = []
     page_width = float(page.width or 1)
     page_height = float(page.height or 1)
@@ -111,12 +130,13 @@ def _primitive_boxes(page) -> list[tuple[float, float, float, float]]:
             height = bottom - top
             if width <= 0 and height <= 0:
                 continue
-            # Page furniture: full-width rules, full-page borders.
-            if width >= page_width * _FURNITURE_SPAN and height <= 2:
+            spans_width = width >= page_width * _FURNITURE_SPAN
+            spans_height = height >= page_height * _FURNITURE_SPAN
+            if spans_width and height <= _RULE_THICKNESS:
                 continue
-            if height >= page_height * _FURNITURE_SPAN and width <= 2:
+            if spans_height and width <= _RULE_THICKNESS:
                 continue
-            if width >= page_width * _FURNITURE_SPAN and height >= page_height * _FURNITURE_SPAN:
+            if spans_width and spans_height:
                 continue
             boxes.append((x0, top, x1, bottom))
     return boxes
@@ -125,10 +145,17 @@ def _primitive_boxes(page) -> list[tuple[float, float, float, float]]:
 def _merge_clusters(
     boxes: list[tuple[float, float, float, float]], gap: float
 ) -> list[tuple[tuple[float, float, float, float], int]]:
-    """Merge boxes that overlap or lie within *gap* of each other.
+    """Merge boxes that overlap or lie within *gap* of one another.
 
-    Returns ``(bounding_box, primitive_count)`` per cluster. Repeats until stable, so a chain of
-    nearby shapes collapses into one region rather than several.
+    Repeats until stable, so a chain of adjacent shapes collapses into one region rather than
+    several.
+
+    Args:
+        boxes: Bounding boxes to merge.
+        gap: Maximum separation, in PDF points, at which boxes are merged.
+
+    Returns:
+        Tuples of ``(bounding_box, primitive_count)``, one per cluster.
     """
     clusters = [(box, 1) for box in boxes]
     changed = True
@@ -160,78 +187,90 @@ def _merge_clusters(
     return clusters
 
 
-def diagram_boxes(page) -> list[tuple[float, float, float, float]]:
-    """Regions on *page* that look like vector diagrams. Experimental."""
+def diagram_boxes(page: Page) -> list[tuple[float, float, float, float]]:
+    """Return regions of *page* that appear to be vector diagrams.
+
+    Image objects account only for raster content. A diagram exported from presentation software
+    is drawn with vector primitives and has no image object, so its regions are inferred by
+    clustering the page's rectangles, lines and curves.
+
+    This is a heuristic. Table rules, header underlines and decorative borders can produce false
+    positives on some layouts, so the feature is presented as experimental and is disabled by
+    default.
+
+    Args:
+        page: Page to examine.
+
+    Returns:
+        Bounding boxes as ``(x0, top, x1, bottom)`` in PDF points. Empty if no region qualifies.
+    """
     try:
         boxes = _primitive_boxes(page)
-    except Exception:
+    except (AttributeError, TypeError, ValueError):
         return []
     if len(boxes) < _MIN_PRIMITIVES:
         return []
 
-    regions = []
+    regions: list[tuple[float, float, float, float]] = []
     for box, count in _merge_clusters(boxes, _CLUSTER_GAP):
-        width = box[2] - box[0]
-        height = box[3] - box[1]
         if count < _MIN_PRIMITIVES:
             continue
-        if width < _MIN_DIAGRAM_SIDE or height < _MIN_DIAGRAM_SIDE:
+        if (box[2] - box[0]) < _MIN_DIAGRAM_SIDE or (box[3] - box[1]) < _MIN_DIAGRAM_SIDE:
             continue
         regions.append(box)
     return regions
 
 
-def analyse_pdf(path, *, detect_diagrams: bool = False) -> list[PageAnalysis]:
+def analyse_pdf(path: Path, *, detect_diagrams: bool = False) -> list[PageAnalysis]:
     """Analyse every page of a PDF.
 
-    Never raises for content reasons: a page that cannot be analysed is reported as
-    ``Coverage.NONE``, which routes it to full-page OCR — the safe default, since the failure
-    mode we must avoid is silently producing an empty document.
+    A page that cannot be analysed is reported as :attr:`Coverage.NONE`, which routes it to
+    full-page recognition. That is the safe default: the outcome to avoid is silently producing
+    an empty document.
+
+    Args:
+        path: PDF to analyse.
+        detect_diagrams: Whether to search for vector diagram regions.
+
+    Returns:
+        One analysis per page, in page order.
+
+    Raises:
+        PasswordProtectedError: If the document is encrypted.
+        CorruptFileError: If the document cannot be opened.
     """
-    import pdfplumber
+    import pdfplumber  # noqa: PLC0415  (deferred: heavy optional dependency)
 
-    from .errors import CorruptFileError, PasswordProtectedError
+    from .ocr.raster import is_encrypted  # noqa: PLC0415  (avoids an import cycle)
 
-    analyses: list[PageAnalysis] = []
     try:
         pdf_context = pdfplumber.open(str(path))
     except Exception as exc:
-        # A file that cannot be opened at all is a document-level failure, not a page one.
-        # pdfplumber reports encryption as an empty-message PdfminerException, so the message
-        # alone cannot distinguish "encrypted" from "corrupt" - sniff the file itself.
-        from .ocr.raster import is_encrypted
-
+        # pdfplumber reports encryption as an exception with an empty message, so the message
+        # alone cannot distinguish an encrypted document from a damaged one.
         message = str(exc).lower()
         if "password" in message or "encrypt" in message or is_encrypted(path):
-            raise PasswordProtectedError(filename=Path(path).name) from exc
-        raise CorruptFileError(filename=Path(path).name) from exc
+            raise PasswordProtectedError(filename=path.name) from exc
+        raise CorruptFileError(filename=path.name) from exc
 
+    analyses: list[PageAnalysis] = []
     with pdf_context as pdf:
         for index, page in enumerate(pdf.pages):
             try:
                 text = page.extract_text() or ""
                 char_count = len(text.strip())
-                boxes = []
-                for image in page.images or []:
-                    x0 = float(image.get("x0", 0))
-                    x1 = float(image.get("x1", 0))
-                    top = float(image.get("top", 0))
-                    bottom = float(image.get("bottom", 0))
-                    if (x1 - x0) >= MIN_IMAGE_DIMENSION and (bottom - top) >= MIN_IMAGE_DIMENSION:
-                        boxes.append((x0, top, x1, bottom))
-                diagrams = diagram_boxes(page) if detect_diagrams else []
                 analyses.append(
                     PageAnalysis(
                         page_number=index + 1,
                         char_count=char_count,
                         coverage=_classify(char_count),
-                        image_boxes=boxes,
+                        image_boxes=_image_boxes(page),
                         text=text.strip(),
-                        diagram_boxes=diagrams,
+                        diagram_boxes=diagram_boxes(page) if detect_diagrams else [],
                     )
                 )
-            except Exception:
-                _log.warning("Page analysis failed; defaulting to full-page OCR")
+            except Exception:  # noqa: BLE001  (contained: one page must not fail the document)
+                _log.warning("Page analysis failed; defaulting to full-page recognition")
                 analyses.append(
                     PageAnalysis(page_number=index + 1, char_count=0, coverage=Coverage.NONE)
                 )
@@ -242,22 +281,35 @@ def analyse_pdf(path, *, detect_diagrams: bool = False) -> list[PageAnalysis]:
 
 
 def summarise(analyses: list[PageAnalysis]) -> dict[str, int]:
-    """Counts by coverage class. Used for progress estimation and the conversion summary."""
+    """Summarise a document's analyses by coverage class.
+
+    Args:
+        analyses: Per-page analyses.
+
+    Returns:
+        Counts keyed by ``pages``, ``high``, ``mixed``, ``none`` and ``image_regions``.
+    """
     return {
         "pages": len(analyses),
-        "high": sum(1 for a in analyses if a.coverage is Coverage.HIGH),
-        "mixed": sum(1 for a in analyses if a.coverage is Coverage.MIXED),
-        "none": sum(1 for a in analyses if a.coverage is Coverage.NONE),
-        "image_regions": sum(len(a.image_boxes) for a in analyses),
+        "high": sum(1 for analysis in analyses if analysis.coverage is Coverage.HIGH),
+        "mixed": sum(1 for analysis in analyses if analysis.coverage is Coverage.MIXED),
+        "none": sum(1 for analysis in analyses if analysis.coverage is Coverage.NONE),
+        "image_regions": sum(len(analysis.image_boxes) for analysis in analyses),
     }
 
 
 def document_has_no_text_layer(analyses: list[PageAnalysis]) -> bool:
-    """True if the document is effectively a pure scan.
+    """Return whether a document is effectively a pure scan.
 
-    Used to raise :class:`~.errors.NoTextLayerError` when OCR is disabled, so the user is told
-    why the output would be empty instead of receiving an empty file.
+    Used to distinguish a document that needs recognition from one that is genuinely empty, so
+    the user is told why the output would otherwise be empty.
+
+    Args:
+        analyses: Per-page analyses.
+
+    Returns:
+        True if every page has no usable text. False for an empty list.
     """
     if not analyses:
         return False
-    return all(a.coverage is Coverage.NONE for a in analyses)
+    return all(analysis.coverage is Coverage.NONE for analysis in analyses)

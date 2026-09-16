@@ -89,6 +89,17 @@ Google convention, enforced by ruff's pydocstyle rules.
 
 * One responsibility per module. Modules above approximately 400 lines are split.
 * Import order: standard library, third party, first party — enforced by ruff.
+* Imports are at module level, with one exception. A heavy optional dependency — the OCR
+  runtime, PDF rasteriser or imaging libraries — is imported inside the function that first needs
+  it, so that start-up cost is not paid when the corresponding feature is unused. Deferred
+  imports carry the standard form:
+
+  ```python
+  from rapidocr import RapidOCR  # noqa: PLC0415  (deferred: heavy optional dependency)
+  ```
+
+  Any other import inside a function is a defect. The suppression is per-site and greppable so
+  the set of deferred imports can be listed and reviewed.
 * Module-level constants are upper case, annotated, and documented with a comment stating the
   unit and the reason for the value.
 * The engine package does not import from the GUI package. This dependency direction is
