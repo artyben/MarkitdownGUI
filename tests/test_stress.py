@@ -10,12 +10,17 @@ crash, never corrupt the batch.**
 
 from __future__ import annotations
 
+import threading
+import time
 import zipfile
+from contextlib import suppress
+from pathlib import Path
 
 import pytest
 
 from markitdown_gui.engine.converter import Converter, OcrOptions, write_output
-from markitdown_gui.engine.errors import ConversionError, PasswordProtectedError
+from markitdown_gui.engine.errors import CancelledError, ConversionError, PasswordProtectedError
+from markitdown_gui.engine.ocr.raster import is_encrypted
 
 pytestmark = pytest.mark.stress
 
@@ -24,14 +29,15 @@ pytestmark = pytest.mark.stress
 
 
 @pytest.fixture(scope="module")
-def stress_dir(tmp_path_factory):
+def stress_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A directory shared by every test in this module."""
     return tmp_path_factory.mktemp("stress")
 
 
 @pytest.fixture(scope="module")
-def large_pdf(stress_dir):
+def large_pdf(stress_dir: Path) -> Path:
     """A long document. Exercises paging, memory behaviour and progress reporting."""
-    from fpdf import FPDF
+    from fpdf import FPDF  # noqa: PLC0415  (deferred: heavy fixture dependency)
 
     path = stress_dir / "large_120_pages.pdf"
     pdf = FPDF()
@@ -53,8 +59,9 @@ def large_pdf(stress_dir):
 
 
 @pytest.fixture(scope="module")
-def encrypted_pdf(stress_dir):
-    from fpdf import FPDF
+def encrypted_pdf(stress_dir: Path) -> Path:
+    """A password-protected document."""
+    from fpdf import FPDF  # noqa: PLC0415  (deferred: heavy fixture dependency)
 
     path = stress_dir / "password_protected.pdf"
     pdf = FPDF()
@@ -67,9 +74,9 @@ def encrypted_pdf(stress_dir):
 
 
 @pytest.fixture(scope="module")
-def wide_workbook(stress_dir):
+def wide_workbook(stress_dir: Path) -> Path:
     """Fifty sheets — a shape that breaks naive spreadsheet handling."""
-    from openpyxl import Workbook
+    from openpyxl import Workbook  # noqa: PLC0415  (deferred: heavy fixture dependency)
 
     path = stress_dir / "fifty_sheets.xlsx"
     wb = Workbook()
@@ -86,34 +93,29 @@ def wide_workbook(stress_dir):
 # --- large documents ------------------------------------------------------------------------
 
 
-def test_large_pdf_converts_completely(large_pdf):
+def test_large_pdf_converts_completely(large_pdf: Path) -> None:
     result = Converter(ocr=OcrOptions(enabled=False)).convert_file(large_pdf)
     assert result.pages_total == 120
     assert "Section 1" in result.markdown
     assert "Section 120" in result.markdown, "The final page must not be dropped"
 
 
-def test_large_pdf_reports_monotonic_progress(large_pdf):
+def test_large_pdf_reports_monotonic_progress(large_pdf: Path) -> None:
     """Progress must advance steadily; a bar that jumps or resets is worse than none."""
     seen: list[int] = []
     Converter(ocr=OcrOptions(enabled=True)).convert_file(
         large_pdf,
-        progress=lambda stage, current, total: seen.append(current) if total else None,
+        progress=lambda _stage, current, total: seen.append(current) if total else None,
     )
     assert seen == sorted(seen), "Progress went backwards"
     assert seen[-1] == 120
 
 
-def test_large_pdf_can_be_cancelled_promptly(large_pdf):
+def test_large_pdf_can_be_cancelled_promptly(large_pdf: Path) -> None:
     """Cancellation must take effect within a page or two, not run to completion."""
-    import threading
-    import time
-
-    from markitdown_gui.engine.errors import CancelledError
-
     cancel = threading.Event()
 
-    def on_progress(stage, current, total):
+    def on_progress(_stage: str, current: int, _total: int) -> None:
         if current >= 3:
             cancel.set()
 
@@ -125,7 +127,7 @@ def test_large_pdf_can_be_cancelled_promptly(large_pdf):
     assert time.time() - started < 60, "Cancellation did not take effect promptly"
 
 
-def test_wide_workbook_includes_every_sheet(wide_workbook):
+def test_wide_workbook_includes_every_sheet(wide_workbook: Path) -> None:
     result = Converter(ocr=OcrOptions(enabled=False)).convert_file(wide_workbook)
     assert "Sheet1" in result.markdown
     assert "Sheet50" in result.markdown, "Later sheets must not be dropped"
@@ -134,7 +136,7 @@ def test_wide_workbook_includes_every_sheet(wide_workbook):
 # --- encryption -------------------------------------------------------------------------------
 
 
-def test_password_protected_pdf_is_identified_as_such(encrypted_pdf):
+def test_password_protected_pdf_is_identified_as_such(encrypted_pdf: Path) -> None:
     """Not merely "an error" — the *right* error.
 
     pdfplumber surfaces encryption as an empty-message exception, so without explicit detection
@@ -145,15 +147,13 @@ def test_password_protected_pdf_is_identified_as_such(encrypted_pdf):
     assert "password" in info.value.user_message().lower()
 
 
-def test_password_protected_pdf_with_ocr_also_identified(encrypted_pdf):
+def test_password_protected_pdf_with_ocr_also_identified(encrypted_pdf: Path) -> None:
     with pytest.raises(PasswordProtectedError):
         Converter(ocr=OcrOptions(enabled=True)).convert_file(encrypted_pdf)
 
 
-def test_unencrypted_pdf_is_not_misreported_as_encrypted(large_pdf):
+def test_unencrypted_pdf_is_not_misreported_as_encrypted(large_pdf: Path) -> None:
     """The encryption sniffer must not produce false positives on ordinary files."""
-    from markitdown_gui.engine.ocr.raster import is_encrypted
-
     assert not is_encrypted(large_pdf)
 
 
@@ -172,21 +172,21 @@ def test_unencrypted_pdf_is_not_misreported_as_encrypted(large_pdf):
         ("html_named_pdf.pdf", b"<html><body>Not a PDF</body></html>"),
     ],
 )
-def test_malformed_files_fail_safely(stress_dir, name, payload):
+def test_malformed_files_fail_safely(stress_dir: Path, name: str, payload: bytes) -> None:
     path = stress_dir / name
     path.write_bytes(payload)
     try:
         Converter(ocr=OcrOptions(enabled=False)).convert_file(path)
     except ConversionError:
         pass  # the expected outcome
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  (the test asserts only that nothing escapes untyped)
         pytest.fail(f"{name} raised an untyped {type(exc).__name__}: {exc}")
 
 
-def test_extension_mismatch_does_not_crash(stress_dir):
+def test_extension_mismatch_does_not_crash(stress_dir: Path) -> None:
     """A PNG named .pdf. Content-based detection should cope, or fail cleanly."""
-    import cv2
-    import numpy as np
+    import cv2  # noqa: PLC0415  (deferred: heavy fixture dependency)
+    import numpy as np  # noqa: PLC0415  (deferred: heavy fixture dependency)
 
     path = stress_dir / "actually_an_image.pdf"
     image = np.full((200, 400, 3), 255, dtype=np.uint8)
@@ -198,14 +198,14 @@ def test_extension_mismatch_does_not_crash(stress_dir):
         Converter(ocr=OcrOptions(enabled=True)).convert_file(path)
     except ConversionError:
         pass
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  (the test asserts only that nothing escapes untyped)
         pytest.fail(f"Raised an untyped {type(exc).__name__}: {exc}")
 
 
 # --- archives ------------------------------------------------------------------------------------
 
 
-def test_nested_archives_are_handled(stress_dir):
+def test_nested_archives_are_handled(stress_dir: Path) -> None:
     """Archives inside archives: must terminate, not recurse indefinitely."""
     inner = stress_dir / "inner.zip"
     with zipfile.ZipFile(inner, "w") as zf:
@@ -228,7 +228,7 @@ def test_nested_archives_are_handled(stress_dir):
         pass  # declining to recurse is also an acceptable, safe outcome
 
 
-def test_highly_compressible_archive_does_not_exhaust_memory(stress_dir):
+def test_highly_compressible_archive_does_not_exhaust_memory(stress_dir: Path) -> None:
     """A modest zip-bomb shape: small on disk, very large expanded (specification §11)."""
     path = stress_dir / "compressible.zip"
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
@@ -244,7 +244,7 @@ def test_highly_compressible_archive_does_not_exhaust_memory(stress_dir):
         pytest.fail("Ran out of memory on a compressible archive")
 
 
-def test_archive_with_traversal_member_name(stress_dir):
+def test_archive_with_traversal_member_name(stress_dir: Path) -> None:
     """A member named ../../evil.txt must never escape the extraction directory."""
     path = stress_dir / "traversal.zip"
     with zipfile.ZipFile(path, "w") as zf:
@@ -253,14 +253,12 @@ def test_archive_with_traversal_member_name(stress_dir):
 
     parent = stress_dir.parent
     before = {p.name for p in parent.iterdir()}
-    try:
+    with suppress(ConversionError):
         Converter(ocr=OcrOptions(enabled=False)).convert_file(path)
-    except ConversionError:
-        pass
     assert "escaped.txt" not in {p.name for p in parent.iterdir()} - before
 
 
-# --- awkward filenames -----------------------------------------------------------------------------
+# --- awkward filenames ------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -276,7 +274,7 @@ def test_archive_with_traversal_member_name(stress_dir):
         "a" * 120 + ".txt",
     ],
 )
-def test_awkward_filenames_convert_and_write(stress_dir, tmp_path, name):
+def test_awkward_filenames_convert_and_write(stress_dir: Path, tmp_path: Path, name: str) -> None:
     source = stress_dir / name
     try:
         source.write_text("Content marker present.\n", encoding="utf-8")
@@ -291,10 +289,10 @@ def test_awkward_filenames_convert_and_write(stress_dir, tmp_path, name):
     assert written.suffix == ".md"
 
 
-# --- batch resilience --------------------------------------------------------------------------------
+# --- batch resilience -------------------------------------------------------------------
 
 
-def test_one_bad_file_does_not_stop_a_batch(stress_dir, tmp_path):
+def test_one_bad_file_does_not_stop_a_batch(stress_dir: Path, tmp_path: Path) -> None:
     """The property the GUI depends on: a failure is per-file, never per-batch."""
     good_a = stress_dir / "good_a.txt"
     good_a.write_text("first good file", encoding="utf-8")
@@ -319,7 +317,7 @@ def test_one_bad_file_does_not_stop_a_batch(stress_dir, tmp_path):
     assert (output / "good_b.md").is_file()
 
 
-def test_converter_is_reusable_after_a_failure(stress_dir):
+def test_converter_is_reusable_after_a_failure(stress_dir: Path) -> None:
     """A failure must not leave the converter in a broken state."""
     converter = Converter(ocr=OcrOptions(enabled=False))
     bad = stress_dir / "bad_reuse.pdf"

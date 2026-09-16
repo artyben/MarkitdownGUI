@@ -13,6 +13,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from markitdown_gui.engine import bootstrap
+from markitdown_gui.engine.converter import OcrOptions
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 #: Deliberately distinctive strings. The A3 logging test asserts that none of these ever reach a
@@ -22,18 +25,16 @@ SECRET_CONTENT = "Xylophone-Quarantine-Marker-8817"
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _bootstrap_engine():
+def _bootstrap_engine() -> None:
     """Bootstrap once per session, exactly as the application does."""
-    from markitdown_gui.engine import bootstrap
-
     bootstrap(diagnostics=False)
 
 
 @pytest.fixture(scope="session")
-def corpus(tmp_path_factory) -> Path:
+def corpus(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A small corpus covering every interesting conversion path."""
-    import cv2
-    from fpdf import FPDF
+    import cv2  # noqa: PLC0415  (deferred: heavy fixture dependency)
+    from fpdf import FPDF  # noqa: PLC0415  (deferred: heavy fixture dependency)
 
     root = tmp_path_factory.mktemp("corpus")
 
@@ -107,10 +108,12 @@ def corpus(tmp_path_factory) -> Path:
     cv2.imwrite(str(root / "table_image.png"), table)
 
     # --- PPTX with chart and embedded picture ---
-    from pptx import Presentation
-    from pptx.chart.data import CategoryChartData
-    from pptx.enum.chart import XL_CHART_TYPE
-    from pptx.util import Inches
+    from pptx import Presentation  # noqa: PLC0415  (deferred: heavy fixture dependency)
+    from pptx.chart.data import (  # noqa: PLC0415  (deferred: heavy fixture dependency)
+        CategoryChartData,
+    )
+    from pptx.enum.chart import XL_CHART_TYPE  # noqa: PLC0415  (deferred: heavy fixture dependency)
+    from pptx.util import Inches  # noqa: PLC0415  (deferred: heavy fixture dependency)
 
     prs = Presentation()
     slide = prs.slides.add_slide(prs.slide_layouts[1])
@@ -130,7 +133,7 @@ def corpus(tmp_path_factory) -> Path:
     prs.save(str(root / "deck.pptx"))
 
     # --- XLSX ---
-    from openpyxl import Workbook
+    from openpyxl import Workbook  # noqa: PLC0415  (deferred: heavy fixture dependency)
 
     wb = Workbook()
     ws = wb.active
@@ -165,14 +168,12 @@ def corpus(tmp_path_factory) -> Path:
 
 
 @pytest.fixture
-def default_options():
-    from markitdown_gui.engine.converter import OcrOptions
-
+def default_options() -> OcrOptions:
+    """Recognition enabled in automatic mode, with tables and marking."""
     return OcrOptions(enabled=True, mode="auto", mark=True, tables=True)
 
 
 @pytest.fixture
-def no_ocr_options():
-    from markitdown_gui.engine.converter import OcrOptions
-
+def no_ocr_options() -> OcrOptions:
+    """Recognition disabled."""
     return OcrOptions(enabled=False)

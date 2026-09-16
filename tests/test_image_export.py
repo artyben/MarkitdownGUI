@@ -7,14 +7,20 @@ may write is enforced, not assumed.
 
 from __future__ import annotations
 
+import io
+import logging
 import re
 import zipfile
+from contextlib import suppress
+from pathlib import Path
 from urllib.parse import unquote
 
 import numpy as np
 import pytest
 
+from markitdown_gui.engine import safelog
 from markitdown_gui.engine.converter import Converter, OcrOptions, write_output
+from markitdown_gui.engine.errors import OutputWriteError
 from markitdown_gui.engine.images import (
     ImageExporter,
     ImageOptions,
@@ -37,16 +43,16 @@ def references(markdown: str) -> list[str]:
 # --- filters -----------------------------------------------------------------------------
 
 
-def test_tiny_images_are_rejected():
+def test_tiny_images_are_rejected() -> None:
     assert not is_worth_exporting(np.zeros((10, 10, 3), dtype=np.uint8))
 
 
-def test_uniform_images_are_rejected():
+def test_uniform_images_are_rejected() -> None:
     """A solid colour block is a spacer or a rule, not content."""
     assert not is_worth_exporting(np.full((200, 200, 3), 255, dtype=np.uint8))
 
 
-def test_varied_images_are_accepted():
+def test_varied_images_are_accepted() -> None:
     rng = np.random.default_rng(0)
     assert is_worth_exporting(rng.integers(0, 255, (200, 200, 3), dtype=np.uint8))
 
@@ -54,12 +60,12 @@ def test_varied_images_are_accepted():
 # --- naming and folder ---------------------------------------------------------------------
 
 
-def test_sidecar_name_is_derived_from_the_document():
+def test_sidecar_name_is_derived_from_the_document() -> None:
     assert sidecar_name("Quarterly Report") == "Quarterly Report_images"
 
 
 @pytest.mark.parametrize("stem", ["../../evil", "..\\..\\evil", "a/b/c", "a:b", "....", "con*"])
-def test_sidecar_name_cannot_escape_the_output_folder(tmp_path, stem):
+def test_sidecar_name_cannot_escape_the_output_folder(tmp_path: Path, stem: str) -> None:
     """Document names reach this function from the filesystem and must not steer the path."""
     name = sidecar_name(stem)
     assert "/" not in name and "\\" not in name and ":" not in name
@@ -67,14 +73,14 @@ def test_sidecar_name_cannot_escape_the_output_folder(tmp_path, stem):
     assert resolved.parent == tmp_path.resolve()
 
 
-def test_no_folder_is_created_when_nothing_is_exported(tmp_path):
+def test_no_folder_is_created_when_nothing_is_exported(tmp_path: Path) -> None:
     exporter = ImageExporter(tmp_path, "doc", EXPORT)
     exporter.export_array(np.zeros((4, 4, 3), dtype=np.uint8))  # rejected by the filter
     exporter.discard_if_empty()
     assert not exporter.folder.exists()
 
 
-def test_folder_is_created_only_on_first_write(tmp_path):
+def test_folder_is_created_only_on_first_write(tmp_path: Path) -> None:
     rng = np.random.default_rng(1)
     exporter = ImageExporter(tmp_path, "doc", EXPORT)
     assert not exporter.folder.exists()
@@ -85,7 +91,7 @@ def test_folder_is_created_only_on_first_write(tmp_path):
 # --- deduplication -------------------------------------------------------------------------
 
 
-def test_identical_images_are_written_once(tmp_path):
+def test_identical_images_are_written_once(tmp_path: Path) -> None:
     """A logo repeated on fifty slides must not become fifty files."""
     rng = np.random.default_rng(2)
     array = rng.integers(0, 255, (200, 200, 3), dtype=np.uint8)
@@ -103,11 +109,9 @@ def test_identical_images_are_written_once(tmp_path):
 # --- format preservation --------------------------------------------------------------------
 
 
-def test_original_bytes_and_format_are_preserved(tmp_path):
+def test_original_bytes_and_format_are_preserved(tmp_path: Path) -> None:
     """Re-encoding a JPEG as PNG would be both lossy and larger."""
-    import io
-
-    from PIL import Image
+    from PIL import Image  # noqa: PLC0415  (deferred: heavy fixture dependency)
 
     rng = np.random.default_rng(3)
     buffer = io.BytesIO()
@@ -121,11 +125,9 @@ def test_original_bytes_and_format_are_preserved(tmp_path):
     assert exported.path.read_bytes() == payload
 
 
-def test_extension_follows_the_bytes_not_the_declared_type(tmp_path):
+def test_extension_follows_the_bytes_not_the_declared_type(tmp_path: Path) -> None:
     """A document may declare a MIME type that does not match its payload."""
-    import io
-
-    from PIL import Image
+    from PIL import Image  # noqa: PLC0415  (deferred: heavy fixture dependency)
 
     buffer = io.BytesIO()
     rng = np.random.default_rng(4)
@@ -138,7 +140,7 @@ def test_extension_follows_the_bytes_not_the_declared_type(tmp_path):
 # --- end-to-end ------------------------------------------------------------------------------
 
 
-def test_pptx_embedded_image_is_exported_and_referenced(corpus, tmp_path):
+def test_pptx_embedded_image_is_exported_and_referenced(corpus: Path, tmp_path: Path) -> None:
     result = Converter(ocr=WITH_OCR, images=EXPORT).convert_file(
         corpus / "deck.pptx", output_dir=tmp_path
     )
@@ -150,7 +152,7 @@ def test_pptx_embedded_image_is_exported_and_referenced(corpus, tmp_path):
     assert "base64," not in result.markdown, "the payload must not also remain inline"
 
 
-def test_reference_resolves_relative_to_the_markdown(corpus, tmp_path):
+def test_reference_resolves_relative_to_the_markdown(corpus: Path, tmp_path: Path) -> None:
     """The .md and its images must work as a pair wherever they are moved."""
     source = corpus / "deck.pptx"
     result = Converter(ocr=WITH_OCR, images=EXPORT).convert_file(source, output_dir=tmp_path)
@@ -163,7 +165,7 @@ def test_reference_resolves_relative_to_the_markdown(corpus, tmp_path):
         assert resolved.is_file(), f"reference does not resolve: {target}"
 
 
-def test_export_works_with_ocr_disabled(corpus, tmp_path):
+def test_export_works_with_ocr_disabled(corpus: Path, tmp_path: Path) -> None:
     """Export and OCR are independent features; neither should require the other."""
     result = Converter(ocr=NO_OCR, images=EXPORT).convert_file(
         corpus / "deck.pptx", output_dir=tmp_path
@@ -172,7 +174,7 @@ def test_export_works_with_ocr_disabled(corpus, tmp_path):
     assert not result.used_ocr
 
 
-def test_pdf_figures_are_exported(corpus, tmp_path):
+def test_pdf_figures_are_exported(corpus: Path, tmp_path: Path) -> None:
     result = Converter(ocr=WITH_OCR, images=EXPORT).convert_file(
         corpus / "scanned.pdf", output_dir=tmp_path
     )
@@ -181,7 +183,9 @@ def test_pdf_figures_are_exported(corpus, tmp_path):
     assert any(name.startswith("p001-") for name in names), names
 
 
-def test_scanned_page_export_does_not_duplicate_its_own_figure(corpus, tmp_path):
+def test_scanned_page_export_does_not_duplicate_its_own_figure(
+    corpus: Path, tmp_path: Path
+) -> None:
     """A scanned page is one full-page image; exporting page *and* region duplicates it."""
     result = Converter(
         ocr=WITH_OCR, images=ImageOptions(mode="export", export_pages=True)
@@ -192,14 +196,14 @@ def test_scanned_page_export_does_not_duplicate_its_own_figure(corpus, tmp_path)
     assert not any("fig" in n for n in names), f"page and figure both exported: {names}"
 
 
-def test_standalone_image_is_exported(corpus, tmp_path):
+def test_standalone_image_is_exported(corpus: Path, tmp_path: Path) -> None:
     result = Converter(ocr=WITH_OCR, images=EXPORT).convert_file(
         corpus / "table_image.png", output_dir=tmp_path
     )
     assert result.images_exported == 1
 
 
-def test_no_sidecar_folder_for_a_document_without_images(corpus, tmp_path):
+def test_no_sidecar_folder_for_a_document_without_images(corpus: Path, tmp_path: Path) -> None:
     result = Converter(ocr=WITH_OCR, images=EXPORT).convert_file(
         corpus / "text_layer.pdf", output_dir=tmp_path
     )
@@ -208,7 +212,7 @@ def test_no_sidecar_folder_for_a_document_without_images(corpus, tmp_path):
     assert not any(p.is_dir() for p in tmp_path.iterdir())
 
 
-def test_placeholder_mode_writes_nothing(corpus, tmp_path):
+def test_placeholder_mode_writes_nothing(corpus: Path, tmp_path: Path) -> None:
     result = Converter(ocr=WITH_OCR, images=ImageOptions(mode="placeholder")).convert_file(
         corpus / "deck.pptx", output_dir=tmp_path
     )
@@ -216,9 +220,7 @@ def test_placeholder_mode_writes_nothing(corpus, tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_export_requires_an_output_folder(corpus):
-    from markitdown_gui.engine.errors import OutputWriteError
-
+def test_export_requires_an_output_folder(corpus: Path) -> None:
     with pytest.raises(OutputWriteError):
         Converter(ocr=NO_OCR, images=EXPORT).convert_file(corpus / "deck.pptx")
 
@@ -226,7 +228,7 @@ def test_export_requires_an_output_folder(corpus):
 # --- compliance (build-gating) ------------------------------------------------------------------
 
 
-def test_no_image_is_written_outside_the_output_folder(corpus, tmp_path):
+def test_no_image_is_written_outside_the_output_folder(corpus: Path, tmp_path: Path) -> None:
     """The direct analogue of the A2 retention test, for the one feature that writes images."""
     output = tmp_path / "chosen"
     output.mkdir()
@@ -239,11 +241,11 @@ def test_no_image_is_written_outside_the_output_folder(corpus, tmp_path):
     )
     for path in sorted(corpus.iterdir()):
         if path.is_file():
-            try:
+            # Some corpus fixtures are deliberately unconvertible; what matters here is
+            # only where files are written.
+            with suppress(Exception):
                 result = converter.convert_file(path, output_dir=output)
                 write_output(result.markdown, path, output)
-            except Exception:
-                pass
 
     assert list(sentinel.iterdir()) == [], "wrote outside the chosen output folder"
     assert {p.name for p in corpus.iterdir()} == corpus_before, "wrote into the input folder"
@@ -252,7 +254,7 @@ def test_no_image_is_written_outside_the_output_folder(corpus, tmp_path):
         assert output.resolve() in item.resolve().parents or item.parent == output
 
 
-def test_malicious_image_name_cannot_escape(tmp_path):
+def test_malicious_image_name_cannot_escape(tmp_path: Path) -> None:
     """A document-supplied image name must never influence the output path.
 
     Filenames are generated, so this is enforced by construction rather than by sanitising —
@@ -268,7 +270,7 @@ def test_malicious_image_name_cannot_escape(tmp_path):
     assert exported.path.name.startswith("fig")
 
 
-def test_docx_with_traversal_image_part_stays_contained(tmp_path):
+def test_docx_with_traversal_image_part_stays_contained(tmp_path: Path) -> None:
     """An Office file is a ZIP; its image parts can be named anything at all."""
     document = tmp_path / "crafted.docx"
     with zipfile.ZipFile(document, "w") as zf:
@@ -278,20 +280,16 @@ def test_docx_with_traversal_image_part_stays_contained(tmp_path):
 
     output = tmp_path / "out"
     output.mkdir()
-    try:
+    # Failing to parse a deliberately crafted file is an acceptable outcome; the
+    # assertion below is about containment, not success.
+    with suppress(Exception):
         Converter(ocr=NO_OCR, images=EXPORT).convert_file(document, output_dir=output)
-    except Exception:
-        pass  # failing to parse a crafted file is a fine outcome
     assert not (tmp_path / "escaped.png").exists()
     assert not (tmp_path.parent / "escaped.png").exists()
 
 
-def test_exported_image_paths_are_never_logged(corpus, tmp_path):
+def test_exported_image_paths_are_never_logged(corpus: Path, tmp_path: Path) -> None:
     """Extends the A3 policy to the new feature."""
-    import logging
-
-    from markitdown_gui.engine import safelog
-
     log_dir = tmp_path / "logs"
     safelog.configure_logging(enabled=True, log_dir=log_dir, level=logging.DEBUG)
     try:

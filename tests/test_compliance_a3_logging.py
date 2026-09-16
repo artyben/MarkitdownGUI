@@ -1,5 +1,6 @@
-"""Requirement A3 — no logging of file names, paths or content.
-**Build-gating: failure blocks release.**
+"""Verify that no file name, path or document content is ever logged.
+
+This suite is a build gate: a failure stops the release.
 
 The central test converts the whole corpus with diagnostics *forced on at maximum verbosity* —
 the most hostile configuration the product allows — using a file whose name and content are
@@ -11,17 +12,19 @@ This is the evidence cited in the compliance pack for the logging policy.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
 from tests.conftest import SECRET_CONTENT, SECRET_STEM
 
 from markitdown_gui.engine import safelog
-from markitdown_gui.engine.converter import Converter
+from markitdown_gui.engine.converter import Converter, OcrOptions
 
 
 @pytest.fixture(autouse=True)
-def _restore_logging():
+def _restore_logging() -> Iterator[None]:
     yield
     safelog.clear_sensitive()
     safelog.configure_logging(enabled=False)
@@ -30,7 +33,7 @@ def _restore_logging():
 # --- the policy in its default state ---------------------------------------------------------
 
 
-def test_logging_is_disabled_by_default(tmp_path):
+def test_logging_is_disabled_by_default(tmp_path: Path) -> None:
     safelog.configure_logging(enabled=False)
     logging.getLogger("anything").error("C:\\Users\\testuser\\Secret.pdf")
     assert not list(tmp_path.glob("**/*.log")), "No log file may be created when disabled"
@@ -51,7 +54,7 @@ def test_logging_is_disabled_by_default(tmp_path):
         "Some Very Private Deck.pptx",
     ],
 )
-def test_path_like_text_is_redacted(text):
+def test_path_like_text_is_redacted(text: str) -> None:
     result = safelog.redact(f"Processing {text} now")
     assert safelog.REDACTED in result
     # No recognisable fragment of the original may survive.
@@ -67,17 +70,17 @@ def test_path_like_text_is_redacted(text):
         assert fragment not in result
 
 
-def test_registered_values_are_redacted_even_when_not_path_shaped():
+def test_registered_values_are_redacted_even_when_not_path_shaped() -> None:
     safelog.register_sensitive("Zephyrine")
     assert "Zephyrine" not in safelog.redact("the document Zephyrine was converted")
 
 
-def test_ordinary_prose_is_left_alone():
+def test_ordinary_prose_is_left_alone() -> None:
     text = "Conversion completed successfully in 4 seconds with 2 warnings"
     assert safelog.redact(text) == text
 
 
-def test_longest_match_wins():
+def test_longest_match_wins() -> None:
     """A full path must be redacted as one unit, not leave its own basename behind."""
     safelog.register_sensitive(r"C:\Docs\Secret Plan.pdf")
     result = safelog.redact(r"opened C:\Docs\Secret Plan.pdf ok")
@@ -87,6 +90,12 @@ def test_longest_match_wins():
 # --- the build gate --------------------------------------------------------------------------
 
 
+def _raise_with_path() -> None:
+    """Raise an error whose message contains a path, to be captured in a traceback."""
+    message = r"failed on C:\Secret\Board Pack.pdf"
+    raise ValueError(message)
+
+
 def _all_log_text(log_dir: Path) -> str:
     return "\n".join(
         p.read_text(encoding="utf-8", errors="replace") for p in log_dir.glob("*.log*")
@@ -94,8 +103,8 @@ def _all_log_text(log_dir: Path) -> str:
 
 
 def test_no_filename_or_content_reaches_the_log_under_full_verbosity(
-    corpus, tmp_path, default_options
-):
+    corpus: Path, tmp_path: Path, default_options: OcrOptions
+) -> None:
     """The gate. Converts everything with diagnostics at DEBUG and checks the log is clean."""
     log_dir = tmp_path / "logs"
     safelog.configure_logging(enabled=True, log_dir=log_dir, level=logging.DEBUG)
@@ -104,12 +113,10 @@ def test_no_filename_or_content_reaches_the_log_under_full_verbosity(
     for path in sorted(corpus.iterdir()):
         if not path.is_file():
             continue
-        try:
+        # Failures are expected for the corrupt, empty and unsupported fixtures, and are
+        # the paths most likely to log something careless.
+        with suppress(Exception):
             converter.convert_file(path)
-        except Exception:
-            # Failures are expected for the corrupt/empty/unsupported fixtures — and are
-            # precisely the paths most likely to log something careless.
-            pass
 
     # Prove the logging pipeline is actually live before asserting what is absent from it.
     # Without this the test would pass vacuously if no handler were attached at all.
@@ -135,7 +142,7 @@ def test_no_filename_or_content_reaches_the_log_under_full_verbosity(
     assert ":\\" not in text.replace(safelog.REDACTED, ""), "A Windows path reached the log"
 
 
-def test_exception_tracebacks_are_redacted(tmp_path):
+def test_exception_tracebacks_are_redacted(tmp_path: Path) -> None:
     """Tracebacks are rendered by the formatter, after filters run, and embed source paths.
 
     This is the gap that a record-level filter alone cannot close, which is why a redacting
@@ -147,7 +154,7 @@ def test_exception_tracebacks_are_redacted(tmp_path):
 
     log = logging.getLogger("test.traceback")
     try:
-        raise ValueError(r"failed on C:\Secret\Board Pack.pdf")
+        _raise_with_path()
     except ValueError:
         log.exception("conversion failed")
 
@@ -159,7 +166,7 @@ def test_exception_tracebacks_are_redacted(tmp_path):
     assert "C:\\Secret" not in text
 
 
-def test_third_party_loggers_are_captured(tmp_path):
+def test_third_party_loggers_are_captured(tmp_path: Path) -> None:
     """A chatty dependency must not be able to bypass the policy with its own logger."""
     log_dir = tmp_path / "logs"
     safelog.configure_logging(enabled=True, log_dir=log_dir, level=logging.DEBUG)

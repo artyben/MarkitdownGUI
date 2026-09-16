@@ -88,8 +88,42 @@ suppressed only where deferral is intentional.
 | Stage | Scope | Status |
 |---|---|---|
 | 0 | Conventions, toolchain, baseline | Complete |
-| 1 | Engine package | Pending |
-| 2 | GUI, packaging, tools | Pending |
-| 3 | Tests | Pending |
+| 1 | Engine package | Complete |
+| 2 | GUI, packaging, tools | Complete |
+| 3 | Tests | Complete |
 | 4 | Documentation restructure and traceability matrix | Pending |
 | 5 | Verification, rebuild, release | Pending |
+
+## Outcome after stages 0 to 3
+
+| Measure | Baseline | Now |
+|---|---|---|
+| Lint violations | 672 | **0** |
+| Files not conforming to the formatter | 25 of 51 | **0 of 59** |
+| Strict type errors | 81 | **0** |
+| Tests | 154 passing | **164 passing** |
+
+All four gates pass across `src/`, `tools/`, `packaging/` and `tests/`. Suppressions are limited
+to those declared in `pyproject.toml` and the per-site deferred-import markers described in
+`CONTRIBUTING.md`, each carrying its reason.
+
+### Defects found and corrected
+
+Remediation surfaced five defects that were not style issues.
+
+1. **Unguarded optional dereference** in the PDF page loop. Recognition components are now held
+   in a value object that is either wholly present or wholly absent, so the guarantee is
+   structural rather than implicit in two separate expressions.
+2. **Silent degradation of table recognition.** A missing model was swallowed and reported as
+   "no table"; it now raises, and the converter records the loss of capability on the result.
+3. **An unstoppable interface timer.** The event-poll loop rescheduled itself indefinitely with
+   no cancellation, firing against destroyed widgets and preventing a second window from being
+   constructed in one process.
+4. **A test that masked a failure as a skip.** A `TclError` while creating a Tk root was
+   reported as "no display available", concealing a genuine fault.
+5. **An inconsistent queue status column.** A converted file's notes were shown when its row was
+   updated but hidden when the list was rebuilt.
+
+### Interface test coverage
+
+The interface had no automated tests. Ten were added, driving the real window without a user.

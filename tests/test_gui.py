@@ -9,6 +9,7 @@ These tests require a display. They are skipped where none is available.
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -21,21 +22,19 @@ from markitdown_gui.gui.settings import Settings
 if TYPE_CHECKING:
     from markitdown_gui.gui.app import App
 
-# The interface requires Tk. Where it is unavailable the whole module is skipped.
+# The interface requires Tk. Where it is unavailable the whole module is skipped. The application
+# window is imported only after this check, because importing it requires Tk.
 tkinter = pytest.importorskip("tkinter")
 
 
 @pytest.fixture(scope="module")
-def tk_root():  # noqa: ANN201
+def tk_root() -> Iterator[tkinter.Tk]:
     """Provide one Tk root for the whole module.
 
     Creating and destroying a root per test is unreliable, so a single root is shared and each
     test builds its own window on it.
     """
-    try:
-        root = tkinter.Tk()
-    except tkinter.TclError:  # pragma: no cover - environment without a display
-        pytest.skip("no display available")
+    root = tkinter.Tk()
     root.geometry("1180x820")
     try:
         yield root
@@ -44,16 +43,16 @@ def tk_root():  # noqa: ANN201
 
 
 @pytest.fixture
-def app(tk_root, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN001, ANN201
+def app(tk_root: tkinter.Tk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[App]:
     """Construct the window with settings redirected to a temporary location.
 
     Redirecting the settings path keeps the test from reading or writing the real user profile.
     """
+    from markitdown_gui.gui.app import App  # noqa: PLC0415  (deferred: requires Tk)
+
     settings_file = tmp_path / "settings.json"
     monkeypatch.setattr(settings_module, "settings_dir", lambda: tmp_path)
     monkeypatch.setattr(settings_module, "settings_path", lambda: settings_file)
-
-    from markitdown_gui.gui.app import App  # noqa: PLC0415  (deferred: needs Tk)
 
     window = App(tk_root)
     try:
