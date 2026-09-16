@@ -70,9 +70,7 @@ class EmptyDocumentError(ConversionError):
 class NoTextLayerError(ConversionError):
     """Raised when a PDF has no extractable text and OCR is disabled."""
 
-    message = (
-        "This PDF appears to be a scan with no text layer. Enable OCR to extract its content."
-    )
+    message = "This PDF appears to be a scan with no text layer. Enable OCR to extract its content."
 
 
 class FileTooLargeError(ConversionError):

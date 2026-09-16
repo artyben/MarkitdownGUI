@@ -137,9 +137,7 @@ def html_table_to_markdown(html: str) -> str | None:
     """
     rows: list[list[str]] = []
     for row_html in _ROW.findall(html):
-        cells = [
-            _TAG.sub("", cell).replace("\n", " ").strip() for cell in _CELL.findall(row_html)
-        ]
+        cells = [_TAG.sub("", cell).replace("\n", " ").strip() for cell in _CELL.findall(row_html)]
         if cells:
             rows.append(cells)
 

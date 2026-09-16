@@ -299,9 +299,7 @@ class ImageExporter:
             self.stats.skipped += 1
             return None
 
-        exported = ExportedImage(
-            path=target, reference=self._reference(filename), caption=caption
-        )
+        exported = ExportedImage(path=target, reference=self._reference(filename), caption=caption)
         self._by_digest[digest] = exported
         self.stats.written += 1
         self.stats.bytes_written += len(data)

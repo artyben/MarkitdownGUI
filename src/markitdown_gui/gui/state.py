@@ -1,9 +1,9 @@
-"""UI lock state machine — specification §8.3.
+"""Locking of the interface while a conversion runs.
 
-Locking is centralised here rather than expressed as enable/disable calls scattered through the
-interface. Scattered calls are how a control gets missed, and how an error path leaves the window
-permanently stuck in a disabled state. One object owns the transitions, and every lockable widget
-is registered with it once.
+Locking is centralised here rather than expressed as enable and disable calls spread through the
+interface. Scattered calls are how a control comes to be missed, and how an error path leaves the
+window permanently disabled. One object owns the transitions, and every lockable widget is
+registered with it once.
 
 States::
 
@@ -15,81 +15,86 @@ from __future__ import annotations
 
 import tkinter as tk
 from collections.abc import Callable
+from contextlib import suppress
 from enum import Enum, auto
 
 
 class UiState(Enum):
+    """Whether the interface is accepting input."""
+
+    #: No conversion running; all controls available.
     IDLE = auto()
+    #: Conversion running; controls locked and Cancel available.
     RUNNING = auto()
+    #: Cancellation requested; controls locked and Cancel no longer available.
     CANCELLING = auto()
 
 
 class StateMachine:
-    """Owns the interface's locked/unlocked state.
+    """Owns the locked state of the interface."""
 
-    Widgets registered as *lockable* are disabled for the whole of RUNNING and CANCELLING.
-    The cancel button is handled separately: it is the one control that becomes active when a
-    run starts, and inactive again once cancellation is under way.
-    """
+    def __init__(self, on_change: Callable[[UiState], None] | None = None) -> None:
+        """Construct the state machine in the idle state.
 
-    def __init__(self, on_change: Callable[[UiState], None] | None = None):
+        Args:
+            on_change: Called after every transition with the new state.
+        """
         self._state = UiState.IDLE
         self._lockable: list[tk.Widget] = []
         self._cancel_widgets: list[tk.Widget] = []
         self._on_change = on_change
 
-    # -- registration ------------------------------------------------------------------
-
     def register_lockable(self, *widgets: tk.Widget) -> None:
-        """Widgets disabled while a conversion runs."""
+        """Register widgets to be disabled while a conversion runs."""
         self._lockable.extend(widgets)
 
     def register_cancel(self, *widgets: tk.Widget) -> None:
-        """Widgets active only while a conversion runs."""
+        """Register widgets to be enabled only while a conversion runs."""
         self._cancel_widgets.extend(widgets)
-
-    # -- state -------------------------------------------------------------------------
 
     @property
     def state(self) -> UiState:
+        """Return the current state."""
         return self._state
 
     @property
     def is_busy(self) -> bool:
+        """Return whether a conversion is running or being cancelled."""
         return self._state in (UiState.RUNNING, UiState.CANCELLING)
 
     def to_running(self) -> None:
+        """Enter the running state, locking the interface."""
         self._set(UiState.RUNNING)
 
     def to_cancelling(self) -> None:
-        # Only meaningful from RUNNING; ignore stray calls rather than raise, since this can be
-        # driven by a double-click on Cancel.
+        """Enter the cancelling state.
+
+        Ignored unless currently running, so a repeated Cancel is harmless.
+        """
         if self._state is UiState.RUNNING:
             self._set(UiState.CANCELLING)
 
     def to_idle(self) -> None:
+        """Return to the idle state, unlocking the interface."""
         self._set(UiState.IDLE)
 
-    # -- application -------------------------------------------------------------------
-
     def _set(self, state: UiState) -> None:
+        """Apply *state* to every registered widget and notify the owner."""
         self._state = state
         locked = self.is_busy
 
         for widget in self._lockable:
-            _set_enabled(widget, not locked)
+            _set_enabled(widget, enabled=not locked)
 
-        # Cancel is available while running, but not once cancellation is already requested.
+        # Cancel is available while running, but not once cancellation is already under way.
         for widget in self._cancel_widgets:
-            _set_enabled(widget, state is UiState.RUNNING)
+            _set_enabled(widget, enabled=state is UiState.RUNNING)
 
         if self._on_change:
             self._on_change(state)
 
 
-def _set_enabled(widget: tk.Widget, enabled: bool) -> None:
-    """Enable or disable a widget, tolerating those that do not support ``state``."""
-    try:
-        widget.configure(state=("normal" if enabled else "disabled"))
-    except tk.TclError:
-        pass
+def _set_enabled(widget: tk.Widget, *, enabled: bool) -> None:
+    """Enable or disable *widget*, tolerating widgets that have no state option."""
+    with suppress(tk.TclError):
+        widget["state"] = "normal" if enabled else "disabled"

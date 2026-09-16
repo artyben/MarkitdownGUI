@@ -1,11 +1,12 @@
-"""Main application window — specification §8.
+"""Main application window.
 
-Layout: a split screen with the file queue on the left and a Markdown preview on the right,
-conversion options and the Convert button between them, and progress reporting along the bottom.
+The window is a split screen: the file queue on the left, the Markdown preview on the right,
+conversion options between them and progress reporting along the bottom. Each region is a panel
+in its own module; this module wires them together and applies the events the conversion worker
+produces.
 
-Threading model: conversion runs on a single worker thread and reports back through a queue that
-the Tk main loop polls. Tk is not thread-safe, so **no worker thread ever touches a widget** —
-they post events and the UI thread applies them.
+Threading: conversion runs on a worker thread that touches no widget. It posts events to a queue
+which this module drains on the interface thread.
 """
 
 from __future__ import annotations
@@ -14,428 +15,142 @@ import queue
 import subprocess
 import threading
 import tkinter as tk
-from dataclasses import dataclass, field
-from enum import Enum
+from contextlib import suppress
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from ..engine import bootstrap
 from ..engine import estimate as estimate_mod
-from ..engine.converter import Converter, OcrOptions, write_output
-from ..engine.errors import CancelledError, ConversionError
-from ..engine.estimate import ScanResult, format_duration
-from ..engine.images import ImageOptions
+from ..engine.estimate import format_duration
+from .controls import ControlsPanel
+from .models import (
+    APP_TITLE,
+    BatchFinished,
+    ConversionEvent,
+    EstimateReady,
+    FileCancelled,
+    FileConverted,
+    FileFailed,
+    FileProgress,
+    FileStarted,
+    ItemStatus,
+    QueueItem,
+)
+from .preview_panel import PreviewPanel
+from .progress import ProgressPanel
+from .queue_panel import QueueCallbacks, QueuePanel
 from .settings import Settings
 from .state import StateMachine, UiState
+from .worker import ConversionWorker
 
-APP_TITLE = "MarkItDown GUI"
+#: Interval, in milliseconds, at which the interface drains the worker's event queue.
+_POLL_INTERVAL_MS = 80
 
-#: Human wording for the image-handling modes. The stored value stays machine-readable so a
-#: settings file survives any rewording of the interface.
-IMAGE_MODE_LABELS = {
-    "placeholder": "Replace with a placeholder",
-    "inline": "Keep inline in the Markdown (large files)",
-    "export": "Export to a folder alongside the Markdown",
-}
-IMAGE_MODE_VALUES = {label: value for value, label in IMAGE_MODE_LABELS.items()}
+#: Longest time, in seconds, to wait for the worker to stop when the window is closed.
+_SHUTDOWN_TIMEOUT_SECONDS = 5.0
 
-
-class ItemStatus(Enum):
-    PENDING = "Pending"
-    RUNNING = "Converting…"
-    DONE = "Converted"
-    FAILED = "Failed"
-    SKIPPED = "Skipped"
-    CANCELLED = "Cancelled"
-
-
-@dataclass
-class QueueItem:
-    path: Path
-    status: ItemStatus = ItemStatus.PENDING
-    detail: str = ""
-    output: Path | None = None
-    #: Held in memory only, for the preview pane. Never written anywhere but the output file.
-    markdown: str = ""
-    convertible: bool = True
-
-
-@dataclass
-class _Event:
-    kind: str
-    index: int = -1
-    payload: dict = field(default_factory=dict)
+#: Minimum window size, below which the panels cannot be laid out legibly.
+_MIN_WIDTH = 980
+_MIN_HEIGHT = 640
 
 
 class App(ttk.Frame):
-    def __init__(self, root: tk.Tk):
+    """The application window."""
+
+    def __init__(self, root: tk.Tk) -> None:
+        """Construct the window and its panels.
+
+        Args:
+            root: The Tk root window.
+        """
         super().__init__(root, padding=10)
         self.root = root
         self.settings = Settings.load()
         self.items: list[QueueItem] = []
-        self.events: queue.Queue[_Event] = queue.Queue()
-        self.cancel_event = threading.Event()
-        self.worker: threading.Thread | None = None
-        self._estimate_seq = 0
-        self._batch_started = 0.0
+        self.events: queue.Queue[ConversionEvent] = queue.Queue()
+        self.worker = ConversionWorker(self.events)
+
+        self._estimate_sequence = 0
+        self._poll_job: str | None = None
 
         self.pack(fill="both", expand=True)
-        self._build_variables()
         self._build_layout()
         self.ui_state = StateMachine(on_change=self._on_state_change)
-        self._register_lockables()
-        self._refresh_output_display()
+        self.ui_state.register_lockable(
+            *self.controls.lockable_widgets(), *self.queue_panel.lockable_widgets()
+        )
+        self.ui_state.register_cancel(self.progress.cancel_button)
+        self._refresh_output_availability()
         self._poll_events()
 
-    # ---------------------------------------------------------------- variables
-
-    def _build_variables(self) -> None:
-        s = self.settings
-        self.var_ocr = tk.BooleanVar(value=s.ocr_enabled)
-        self.var_mode = tk.StringVar(value=s.ocr_mode)
-        self.var_tables = tk.BooleanVar(value=s.ocr_tables)
-        self.var_mark = tk.BooleanVar(value=s.ocr_mark)
-        self.var_image_mode = tk.StringVar(
-            value=IMAGE_MODE_LABELS.get(s.image_mode, IMAGE_MODE_LABELS["placeholder"])
-        )
-        self.var_export_pages = tk.BooleanVar(value=s.export_pages)
-        self.var_export_diagrams = tk.BooleanVar(value=s.export_diagrams)
-        self.var_collision = tk.StringVar(value=s.collision)
-        self.var_recursive = tk.BooleanVar(value=s.recursive)
-        self.var_output = tk.StringVar(value=s.output_dir)
-        self.var_summary = tk.StringVar(value="No files selected.")
-        self.var_estimate = tk.StringVar(value="")
-        self.var_file_status = tk.StringVar(value="Ready.")
-        self.var_batch_status = tk.StringVar(value="")
-
-        for var in (
-            self.var_ocr,
-            self.var_mode,
-            self.var_tables,
-            self.var_mark,
-            self.var_image_mode,
-            self.var_export_pages,
-            self.var_export_diagrams,
-            self.var_collision,
-            self.var_recursive,
-        ):
-            var.trace_add("write", lambda *_: self._on_option_changed())
-
-    # ------------------------------------------------------------------ layout
-
     def _build_layout(self) -> None:
+        """Create the panels and arrange them."""
         self.rowconfigure(0, weight=1)
         self.columnconfigure(0, weight=1)
 
         paned = ttk.PanedWindow(self, orient="horizontal")
         paned.grid(row=0, column=0, sticky="nsew")
-        paned.add(self._build_input_pane(paned), weight=1)
-        paned.add(self._build_preview_pane(paned), weight=1)
 
-        self._build_controls().grid(row=1, column=0, sticky="ew", pady=(10, 0))
-        self._build_progress().grid(row=2, column=0, sticky="ew", pady=(8, 0))
-
-    def _build_input_pane(self, parent) -> ttk.Widget:
-        frame = ttk.LabelFrame(parent, text="Input files", padding=8)
-        frame.rowconfigure(1, weight=1)
-        frame.columnconfigure(0, weight=1)
-
-        ttk.Label(frame, textvariable=self.var_summary, foreground="#444").grid(
-            row=0, column=0, sticky="w", pady=(0, 6)
+        self.controls = ControlsPanel(
+            self,
+            self.settings,
+            on_change=self._on_option_changed,
+            on_choose_output=self._choose_output,
+            on_convert=self._start_conversion,
         )
-
-        holder = ttk.Frame(frame)
-        holder.grid(row=1, column=0, sticky="nsew")
-        holder.rowconfigure(0, weight=1)
-        holder.columnconfigure(0, weight=1)
-
-        self.tree = ttk.Treeview(holder, columns=("status",), selectmode="extended", height=14)
-        self.tree.heading("#0", text="File")
-        self.tree.heading("status", text="Status")
-        self.tree.column("#0", width=280, stretch=True)
-        self.tree.column("status", width=190, stretch=False, anchor="w")
-        self.tree.grid(row=0, column=0, sticky="nsew")
-
-        scroll = ttk.Scrollbar(holder, orient="vertical", command=self.tree.yview)
-        scroll.grid(row=0, column=1, sticky="ns")
-        self.tree.configure(yscrollcommand=scroll.set)
-        self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
-
-        # Colour-coded status. Kept subtle; the text is the primary signal.
-        self.tree.tag_configure("skipped", foreground="#8a8a8a")
-        self.tree.tag_configure("failed", foreground="#b00020")
-        self.tree.tag_configure("done", foreground="#1b6e2e")
-
-        buttons = ttk.Frame(frame)
-        buttons.grid(row=2, column=0, sticky="ew", pady=(8, 0))
-        self.btn_add_files = ttk.Button(buttons, text="Add files…", command=self._add_files)
-        self.btn_add_folder = ttk.Button(buttons, text="Add folder…", command=self._add_folder)
-        self.btn_remove = ttk.Button(buttons, text="Remove", command=self._remove_selected)
-        self.btn_clear = ttk.Button(buttons, text="Clear", command=self._clear)
-        for i, b in enumerate(
-            (self.btn_add_files, self.btn_add_folder, self.btn_remove, self.btn_clear)
-        ):
-            b.grid(row=0, column=i, padx=(0, 6))
-
-        self.chk_recursive = ttk.Checkbutton(
-            frame, text="Include sub-folders", variable=self.var_recursive
+        self.queue_panel = QueuePanel(
+            paned,
+            recursive_var=self.controls.recursive_var,
+            callbacks=QueueCallbacks(
+                on_add_files=self._add_files,
+                on_add_folder=self._add_folder,
+                on_remove=self._remove_selected,
+                on_clear=self._clear,
+                on_select=self._on_row_selected,
+            ),
         )
-        self.chk_recursive.grid(row=3, column=0, sticky="w", pady=(6, 0))
-        return frame
+        self.preview = PreviewPanel(paned, on_open_output=self._open_output_folder)
+        paned.add(self.queue_panel, weight=1)
+        paned.add(self.preview, weight=1)
 
-    def _build_preview_pane(self, parent) -> ttk.Widget:
-        frame = ttk.LabelFrame(parent, text="Markdown preview", padding=8)
-        frame.rowconfigure(0, weight=1)
-        frame.columnconfigure(0, weight=1)
+        self.controls.grid(row=1, column=0, sticky="ew", pady=(10, 0))
 
-        self.preview = tk.Text(
-            frame,
-            wrap="word",
-            font=("Consolas", 10),
-            undo=False,
-            background="#fcfcfc",
-            relief="flat",
-            borderwidth=1,
-        )
-        self.preview.grid(row=0, column=0, sticky="nsew")
-        scroll = ttk.Scrollbar(frame, orient="vertical", command=self.preview.yview)
-        scroll.grid(row=0, column=1, sticky="ns")
-        self.preview.configure(yscrollcommand=scroll.set, state="disabled")
+        self.progress = ProgressPanel(self, on_cancel=self._request_cancel)
+        self.progress.grid(row=2, column=0, sticky="ew", pady=(8, 0))
 
-        bar = ttk.Frame(frame)
-        bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
-        self.btn_open_output = ttk.Button(
-            bar, text="Open output folder", command=self._open_output_folder
-        )
-        self.btn_open_output.grid(row=0, column=0)
-        return frame
-
-    def _build_controls(self) -> ttk.Widget:
-        frame = ttk.LabelFrame(self, text="Conversion options", padding=8)
-        frame.columnconfigure(1, weight=1)
-
-        # --- output folder ---
-        ttk.Label(frame, text="Output folder:").grid(row=0, column=0, sticky="w")
-        self.entry_output = ttk.Entry(frame, textvariable=self.var_output, state="readonly")
-        self.entry_output.grid(row=0, column=1, sticky="ew", padx=8)
-        self.btn_output = ttk.Button(frame, text="Change…", command=self._choose_output)
-        self.btn_output.grid(row=0, column=2)
-
-        # --- OCR options ---
-        options = ttk.Frame(frame)
-        options.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(10, 0))
-
-        self.chk_ocr = ttk.Checkbutton(
-            options,
-            text="Enable OCR (for scanned documents and images)",
-            variable=self.var_ocr,
-            command=self._sync_ocr_dependants,
-        )
-        self.chk_ocr.grid(row=0, column=0, columnspan=4, sticky="w")
-
-        ttk.Label(options, text="Mode:").grid(
-            row=1, column=0, sticky="w", padx=(20, 4), pady=(4, 0)
-        )
-        self.radio_auto = ttk.Radiobutton(
-            options,
-            text="Auto — OCR only what has no text layer (recommended)",
-            variable=self.var_mode,
-            value="auto",
-        )
-        self.radio_auto.grid(row=1, column=1, columnspan=3, sticky="w", pady=(4, 0))
-        self.radio_force = ttk.Radiobutton(
-            options,
-            text="Force — OCR every page, ignoring the text layer",
-            variable=self.var_mode,
-            value="force",
-        )
-        self.radio_force.grid(row=2, column=1, columnspan=3, sticky="w")
-
-        self.chk_tables = ttk.Checkbutton(
-            options, text="Recognise tables in images", variable=self.var_tables
-        )
-        self.chk_tables.grid(row=3, column=1, sticky="w", pady=(4, 0))
-        self.chk_mark = ttk.Checkbutton(
-            options, text="Mark OCR-extracted content", variable=self.var_mark
-        )
-        self.chk_mark.grid(row=3, column=2, sticky="w", padx=(16, 0), pady=(4, 0))
-        # --- images ---
-        ttk.Separator(options, orient="horizontal").grid(
-            row=4, column=0, columnspan=4, sticky="ew", pady=(10, 6)
-        )
-        ttk.Label(options, text="Images:").grid(row=5, column=0, sticky="w")
-        self.combo_images = ttk.Combobox(
-            options,
-            textvariable=self.var_image_mode,
-            state="readonly",
-            width=42,
-            values=tuple(IMAGE_MODE_LABELS.values()),
-        )
-        self.combo_images.grid(row=5, column=1, columnspan=3, sticky="w")
-
-        self.chk_export_pages = ttk.Checkbutton(
-            options,
-            text="Also export whole scanned pages as images",
-            variable=self.var_export_pages,
-        )
-        self.chk_export_pages.grid(
-            row=6, column=1, columnspan=3, sticky="w", padx=(20, 0), pady=(4, 0)
-        )
-        self.chk_export_diagrams = ttk.Checkbutton(
-            options,
-            text="Also detect and export vector diagrams (experimental)",
-            variable=self.var_export_diagrams,
-        )
-        self.chk_export_diagrams.grid(row=7, column=1, columnspan=3, sticky="w", padx=(20, 0))
-
-        ttk.Separator(options, orient="horizontal").grid(
-            row=8, column=0, columnspan=4, sticky="ew", pady=(10, 6)
-        )
-        ttk.Label(options, text="If a file already exists:").grid(
-            row=9, column=0, columnspan=2, sticky="w"
-        )
-        self.combo_collision = ttk.Combobox(
-            options,
-            textvariable=self.var_collision,
-            state="readonly",
-            width=14,
-            values=("rename", "overwrite", "skip"),
-        )
-        self.combo_collision.grid(row=9, column=2, sticky="w")
-
-        # --- convert ---
-        self.btn_convert = ttk.Button(
-            frame, text="CONVERT  →", command=self._start_conversion, padding=(20, 8)
-        )
-        self.btn_convert.grid(row=2, column=0, columnspan=3, pady=(12, 2))
-
-        self._sync_ocr_dependants()
-        return frame
-
-    def _build_progress(self) -> ttk.Widget:
-        frame = ttk.Frame(self)
-        frame.columnconfigure(0, weight=1)
-
-        ttk.Label(frame, textvariable=self.var_estimate, foreground="#333").grid(
-            row=0, column=0, sticky="w"
-        )
-
-        # Bar 1 — progress through the current document, by page.
-        row1 = ttk.Frame(frame)
-        row1.grid(row=1, column=0, sticky="ew", pady=(4, 0))
-        row1.columnconfigure(0, weight=1)
-        self.bar_file = ttk.Progressbar(row1, mode="determinate", maximum=100)
-        self.bar_file.grid(row=0, column=0, sticky="ew")
-        ttk.Label(row1, textvariable=self.var_file_status, width=42, anchor="w").grid(
-            row=0, column=1, padx=(10, 0)
-        )
-
-        # Bar 2 — progress through the batch. Shown only when more than one file is queued.
-        self.row_batch = ttk.Frame(frame)
-        self.row_batch.grid(row=2, column=0, sticky="ew", pady=(4, 0))
-        self.row_batch.columnconfigure(0, weight=1)
-        self.bar_batch = ttk.Progressbar(self.row_batch, mode="determinate", maximum=100)
-        self.bar_batch.grid(row=0, column=0, sticky="ew")
-        ttk.Label(self.row_batch, textvariable=self.var_batch_status, width=42, anchor="w").grid(
-            row=0, column=1, padx=(10, 0)
-        )
-        self.row_batch.grid_remove()
-
-        self.btn_cancel = ttk.Button(
-            frame, text="Cancel", command=self._request_cancel, state="disabled"
-        )
-        self.btn_cancel.grid(row=3, column=0, sticky="e", pady=(6, 0))
-        return frame
-
-    def _register_lockables(self) -> None:
-        self.ui_state.register_lockable(
-            self.btn_convert,
-            self.btn_add_files,
-            self.btn_add_folder,
-            self.btn_remove,
-            self.btn_clear,
-            self.btn_output,
-            self.chk_ocr,
-            self.radio_auto,
-            self.radio_force,
-            self.chk_tables,
-            self.chk_mark,
-            self.combo_images,
-            self.chk_export_pages,
-            self.chk_export_diagrams,
-            self.combo_collision,
-            self.chk_recursive,
-        )
-        self.ui_state.register_cancel(self.btn_cancel)
-
-    # ----------------------------------------------------------------- options
-
-    def _current_options(self) -> OcrOptions:
-        return OcrOptions(
-            enabled=self.var_ocr.get(),
-            mode=self.var_mode.get(),  # type: ignore[arg-type]
-            mark=self.var_mark.get(),
-            tables=self.var_tables.get(),
-        )
-
-    def _current_image_options(self) -> ImageOptions:
-        return ImageOptions(
-            mode=IMAGE_MODE_VALUES.get(self.var_image_mode.get(), "placeholder"),  # type: ignore[arg-type]
-            export_pages=self.var_export_pages.get(),
-            export_diagrams=self.var_export_diagrams.get(),
-        )
-
-    def _sync_ocr_dependants(self) -> None:
-        """Grey out sub-options that cannot apply, so the UI reflects what will happen."""
-        # Called during construction, before the state machine exists, and again afterwards.
-        if getattr(self, "ui_state", None) is not None and self.ui_state.is_busy:
-            return
-        enabled = self.var_ocr.get()
-        for widget in (self.radio_auto, self.radio_force, self.chk_tables, self.chk_mark):
-            widget.configure(state="normal" if enabled else "disabled")
-
-        exporting = self._current_image_options().export
-        for widget in (self.chk_export_pages, self.chk_export_diagrams):
-            widget.configure(state="normal" if exporting else "disabled")
+    def _convertible_items(self) -> list[QueueItem]:
+        """Return the queued files that will be converted."""
+        return [item for item in self.items if item.convertible]
 
     def _on_option_changed(self) -> None:
-        # Driven by the variable rather than the widget's command, so the dependent controls
-        # stay correct however the value changes — clicking, keyboard, or restored settings.
-        self._sync_ocr_dependants()
+        """Apply, save and re-estimate after any option changes."""
+        self.controls.sync_dependent_controls(locked=self.ui_state.is_busy)
         self._persist()
         self._recompute_estimate()
 
     def _persist(self) -> None:
-        s = self.settings
-        s.ocr_enabled = self.var_ocr.get()
-        s.ocr_mode = self.var_mode.get()
-        s.ocr_tables = self.var_tables.get()
-        s.ocr_mark = self.var_mark.get()
-        s.image_mode = self._current_image_options().mode
-        s.export_pages = self.var_export_pages.get()
-        s.export_diagrams = self.var_export_diagrams.get()
-        s.collision = self.var_collision.get()
-        s.recursive = self.var_recursive.get()
-        s.output_dir = self.var_output.get()
-        s.save()
-
-    # ------------------------------------------------------------- file input
+        """Save the current options."""
+        self.controls.apply_to(self.settings)
+        self.settings.save()
 
     def _add_files(self) -> None:
+        """Prompt for individual files and add them to the queue."""
         paths = filedialog.askopenfilenames(title="Select files to convert")
         if paths:
-            self._ingest([Path(p) for p in paths])
+            self._ingest([Path(path) for path in paths])
 
     def _add_folder(self) -> None:
+        """Prompt for a folder and add its contents to the queue."""
         folder = filedialog.askdirectory(title="Select a folder to convert")
         if folder:
             self._ingest([Path(folder)])
 
     def _ingest(self, targets: list[Path]) -> None:
-        result: ScanResult = estimate_mod.scan(targets, recursive=self.var_recursive.get())
+        """Scan *targets* and add every file found, convertible or not."""
+        result = estimate_mod.scan(targets, recursive=self.controls.recursive_var.get())
         existing = {item.path.resolve() for item in self.items}
-
         added = 0
+
         for path in result.files:
             if path.resolve() not in existing:
                 self.items.append(QueueItem(path=path))
@@ -454,156 +169,95 @@ class App(ttk.Frame):
 
         if added == 0 and result.total:
             messagebox.showinfo(APP_TITLE, "Those files are already in the list.")
-        self._refresh_tree()
+        self._refresh_queue()
         self._recompute_estimate()
 
     def _remove_selected(self) -> None:
-        for iid in self.tree.selection():
-            index = int(iid)
-            if 0 <= index < len(self.items):
-                self.items[index] = None  # type: ignore[call-overload]
-        self.items = [item for item in self.items if item is not None]
-        self._refresh_tree()
+        """Remove the selected rows from the queue."""
+        selected = set(self.queue_panel.selected_indices())
+        self.items = [item for index, item in enumerate(self.items) if index not in selected]
+        self._refresh_queue()
         self._recompute_estimate()
 
     def _clear(self) -> None:
+        """Empty the queue and the preview."""
         self.items.clear()
-        self._set_preview("")
-        self._refresh_tree()
+        self.preview.show("")
+        self._refresh_queue()
         self._recompute_estimate()
 
-    # ------------------------------------------------------------------ views
+    def _refresh_queue(self) -> None:
+        """Rebuild the queue display and the batch bar's visibility."""
+        self.queue_panel.refresh(self.items)
+        self.progress.set_batch_bar_visible(len(self._convertible_items()) > 1)
 
-    def _refresh_tree(self) -> None:
-        self.tree.delete(*self.tree.get_children())
-        for index, item in enumerate(self.items):
-            tags = []
-            if item.status is ItemStatus.SKIPPED:
-                tags.append("skipped")
-            elif item.status is ItemStatus.FAILED:
-                tags.append("failed")
-            elif item.status is ItemStatus.DONE:
-                tags.append("done")
-            status = item.status.value
-            if item.detail:
-                status = (
-                    f"{status} — {item.detail}" if item.status is not ItemStatus.DONE else status
-                )
-            self.tree.insert(
-                "",
-                "end",
-                iid=str(index),
-                text=item.path.name,
-                values=(status,),
-                tags=tuple(tags),
-            )
-        self._refresh_summary()
-        # The batch bar is only meaningful with more than one convertible file.
-        if len(self._convertible()) > 1:
-            self.row_batch.grid()
-        else:
-            self.row_batch.grid_remove()
-
-    def _convertible(self) -> list[QueueItem]:
-        return [i for i in self.items if i.convertible]
-
-    def _refresh_summary(self) -> None:
-        convertible = len(self._convertible())
-        skipped = len(self.items) - convertible
-        if not self.items:
-            self.var_summary.set("No files selected.")
+    def _on_row_selected(self, index: int) -> None:
+        """Show the content, or the reason, for the selected row."""
+        if not 0 <= index < len(self.items):
             return
-        parts = [f"{convertible} file{'s' if convertible != 1 else ''} will be converted"]
-        if skipped:
-            parts.append(f"{skipped} will be skipped (unsupported)")
-        self.var_summary.set(" · ".join(parts))
-
-    def _set_preview(self, text: str) -> None:
-        self.preview.configure(state="normal")
-        self.preview.delete("1.0", "end")
-        if text:
-            self.preview.insert("1.0", text)
-        self.preview.configure(state="disabled")
-
-    def _on_tree_select(self, _event=None) -> None:
-        selection = self.tree.selection()
-        if not selection:
-            return
-        index = int(selection[0])
-        if 0 <= index < len(self.items):
-            item = self.items[index]
-            if item.markdown:
-                self._set_preview(item.markdown)
-            elif item.status is ItemStatus.SKIPPED:
-                self._set_preview(f"{item.path.name}\n\nThis file will be skipped.\n{item.detail}")
-            elif item.status is ItemStatus.FAILED:
-                self._set_preview(f"{item.path.name}\n\nConversion failed.\n{item.detail}")
-
-    # ------------------------------------------------------------- estimation
+        item = self.items[index]
+        if item.markdown:
+            self.preview.show(item.markdown)
+        elif item.status is ItemStatus.SKIPPED:
+            self.preview.show(f"{item.path.name}\n\nThis file will be skipped.\n{item.detail}")
+        elif item.status is ItemStatus.FAILED:
+            self.preview.show(f"{item.path.name}\n\nConversion failed.\n{item.detail}")
 
     def _recompute_estimate(self) -> None:
-        """Estimate in the background — sampling PDFs can take a moment on a large folder."""
-        files = [item.path for item in self._convertible()]
+        """Estimate the queued work on a background thread.
+
+        Sampling PDFs takes a moment on a large folder, so the estimate is computed off the
+        interface thread and the result discarded if a newer request has been made since.
+        """
+        files = [item.path for item in self._convertible_items()]
         if not files:
-            self.var_estimate.set("")
+            self.progress.set_estimate("")
             return
 
-        self._estimate_seq += 1
-        sequence = self._estimate_seq
-        options = self._current_options()
-        image_options = self._current_image_options()
-        self.var_estimate.set("Estimating…")
+        self._estimate_sequence += 1
+        sequence = self._estimate_sequence
+        ocr = self.controls.ocr_options()
+        images = self.controls.image_options()
+        self.progress.set_estimate("Estimating…")
 
         def work() -> None:
             try:
-                estimate = estimate_mod.estimate_batch(files, options, image_options)
-            except Exception:
-                self.events.put(_Event("estimate", payload={"seq": sequence, "text": ""}))
+                estimate = estimate_mod.estimate_batch(files, ocr, images)
+            except Exception:  # noqa: BLE001  (contained: a failed estimate must not crash)
+                self.events.put(EstimateReady(sequence=sequence, text=""))
                 return
-            text = (
-                f"Estimated conversion time: {format_duration(estimate.seconds)}"
-                f" for {len(files)} file{'s' if len(files) != 1 else ''}"
-            )
-            details = []
-            if estimate.pages:
-                details.append(f"{estimate.pages} page{'s' if estimate.pages != 1 else ''}")
-            if estimate.ocr_pages:
-                details.append(f"{estimate.ocr_pages} needing OCR")
-            if details:
-                text += f" ({', '.join(details)})"
-            self.events.put(_Event("estimate", payload={"seq": sequence, "text": text}))
+            self.events.put(EstimateReady(sequence=sequence, text=_estimate_text(estimate, files)))
 
         threading.Thread(target=work, daemon=True).start()
 
-    # ------------------------------------------------------------ output folder
-
     def _choose_output(self) -> None:
+        """Prompt for the output folder."""
         folder = filedialog.askdirectory(title="Select an output folder")
         if folder:
-            self.var_output.set(folder)
+            self.controls.set_output_dir(folder)
             self._persist()
-            self._refresh_output_display()
+            self._refresh_output_availability()
 
-    def _refresh_output_display(self) -> None:
-        self.btn_open_output.configure(
-            state="normal" if Path(self.var_output.get() or "x").is_dir() else "disabled"
-        )
+    def _refresh_output_availability(self) -> None:
+        """Enable the open-output button only when the folder exists."""
+        folder = self.controls.output_dir()
+        self.preview.set_output_available(bool(folder) and Path(folder).is_dir())
 
     def _open_output_folder(self) -> None:
-        folder = self.var_output.get()
+        """Open the output folder in the system file browser."""
+        folder = self.controls.output_dir()
         if folder and Path(folder).is_dir():
-            # Explorer is the shell's own file browser; no user data leaves the machine.
+            # The shell's own file browser. No data leaves the machine.
             subprocess.Popen(["explorer", str(Path(folder))])
 
-    # -------------------------------------------------------------- conversion
-
     def _start_conversion(self) -> None:
-        files = self._convertible()
+        """Validate the selection and begin converting."""
+        files = self._convertible_items()
         if not files:
             messagebox.showwarning(APP_TITLE, "Add at least one supported file first.")
             return
 
-        output_dir = self.var_output.get()
+        output_dir = self.controls.output_dir()
         if not output_dir:
             messagebox.showwarning(APP_TITLE, "Choose an output folder before converting.")
             return
@@ -616,287 +270,187 @@ class App(ttk.Frame):
                 item.status = ItemStatus.PENDING
                 item.detail = ""
                 item.output = None
-        self._refresh_tree()
+        self._refresh_queue()
 
-        self.cancel_event.clear()
         self.ui_state.to_running()
-        self.bar_file["value"] = 0
-        self.bar_batch["value"] = 0
-        self.var_batch_status.set(f"0 of {len(files)} files")
-
-        options = self._current_options()
-        image_options = self._current_image_options()
-        collision = self.var_collision.get()
-        self.worker = threading.Thread(
-            target=self._run_batch,
-            args=(list(self.items), Path(output_dir), options, image_options, collision),
-            daemon=True,
-        )
-        self.worker.start()
-
-    def _run_batch(
-        self,
-        items,
-        output_dir: Path,
-        options: OcrOptions,
-        image_options: ImageOptions,
-        collision: str,
-    ) -> None:
-        """Worker thread. Posts events; never touches a widget.
-
-        Each file is converted and **written independently, in queue order**. A cancellation
-        therefore leaves every already-completed output in place — that work is not discarded.
-        """
-        converter = Converter(ocr=options, images=image_options)
-        completed = failed = 0
-        convertible_indices = [i for i, item in enumerate(items) if item.convertible]
-        total = len(convertible_indices)
-
-        for position, index in enumerate(convertible_indices):
-            if self.cancel_event.is_set():
-                self.events.put(_Event("cancelled_remaining", index=index))
-                continue
-
-            item = items[index]
-            self.events.put(
-                _Event("file_start", index=index, payload={"position": position, "total": total})
-            )
-
-            def progress(stage: str, current: int, page_total: int, _index=index) -> None:
-                self.events.put(
-                    _Event(
-                        "progress",
-                        index=_index,
-                        payload={"stage": stage, "current": current, "total": page_total},
-                    )
-                )
-
-            try:
-                result = converter.convert_file(
-                    item.path,
-                    progress=progress,
-                    cancel=self.cancel_event,
-                    output_dir=output_dir,
-                )
-                output = write_output(
-                    result.markdown,
-                    item.path,
-                    output_dir,
-                    collision=collision,  # type: ignore[arg-type]
-                )
-                completed += 1
-                self.events.put(
-                    _Event(
-                        "file_done",
-                        index=index,
-                        payload={
-                            "markdown": result.markdown,
-                            "output": str(output) if output else "",
-                            "notes": result.notes,
-                            "position": position + 1,
-                            "total": total,
-                        },
-                    )
-                )
-            except CancelledError:
-                self.events.put(_Event("file_cancelled", index=index))
-            except ConversionError as exc:
-                failed += 1
-                self.events.put(
-                    _Event(
-                        "file_failed",
-                        index=index,
-                        payload={
-                            "message": exc.user_message(),
-                            "position": position + 1,
-                            "total": total,
-                        },
-                    )
-                )
-            except Exception:
-                failed += 1
-                self.events.put(
-                    _Event(
-                        "file_failed",
-                        index=index,
-                        payload={
-                            "message": "An unexpected error occurred while converting this file.",
-                            "position": position + 1,
-                            "total": total,
-                        },
-                    )
-                )
-
-        self.events.put(
-            _Event(
-                "batch_done",
-                payload={
-                    "completed": completed,
-                    "failed": failed,
-                    "total": total,
-                    "cancelled": self.cancel_event.is_set(),
-                },
-            )
+        self.progress.begin_batch(len(files))
+        self.worker.start(
+            self.items,
+            Path(output_dir),
+            self.controls.ocr_options(),
+            self.controls.image_options(),
+            self.controls.collision_policy(),
         )
 
     def _request_cancel(self) -> None:
-        self.cancel_event.set()
+        """Ask the conversion to stop."""
+        self.worker.request_cancel()
         self.ui_state.to_cancelling()
-        self.var_file_status.set("Cancelling…")
-
-    # ------------------------------------------------------------- event pump
+        self.progress.set_status("Cancelling…")
 
     def _poll_events(self) -> None:
+        """Drain the worker's event queue and reschedule."""
         try:
             while True:
-                event = self.events.get_nowait()
-                self._apply_event(event)
+                self._apply_event(self.events.get_nowait())
         except queue.Empty:
             pass
-        self.root.after(80, self._poll_events)
+        self._poll_job = self.root.after(_POLL_INTERVAL_MS, self._poll_events)
 
-    def _apply_event(self, event: _Event) -> None:
-        kind = event.kind
+    def shutdown(self) -> None:
+        """Stop the polling loop and any running conversion.
 
-        if kind == "estimate":
-            if event.payload.get("seq") == self._estimate_seq:
-                self.var_estimate.set(event.payload.get("text", ""))
-            return
+        Called before the window is destroyed. Without cancelling the scheduled callback, the
+        loop continues to fire against destroyed widgets.
+        """
+        if self._poll_job is not None:
+            with suppress(tk.TclError):
+                self.root.after_cancel(self._poll_job)
+            self._poll_job = None
+        if self.worker.is_running:
+            self.worker.request_cancel()
+            self.worker.join(timeout=_SHUTDOWN_TIMEOUT_SECONDS)
 
-        if kind == "file_start":
-            item = self.items[event.index]
-            item.status = ItemStatus.RUNNING
-            self._update_row(event.index)
-            self.bar_file["value"] = 0
-            position, total = event.payload["position"], event.payload["total"]
-            self.var_file_status.set(f"Converting {item.path.name}")
-            if total > 1:
-                self.var_batch_status.set(f"{position} of {total} files")
-            return
+    def _apply_event(self, event: ConversionEvent) -> None:
+        """Apply one worker event to the interface."""
+        match event:
+            case EstimateReady():
+                if event.sequence == self._estimate_sequence:
+                    self.progress.set_estimate(event.text)
+            case FileStarted():
+                self._apply_file_started(event)
+            case FileProgress():
+                self._apply_file_progress(event)
+            case FileConverted():
+                self._apply_file_converted(event)
+            case FileFailed():
+                self._apply_file_failed(event)
+            case FileCancelled():
+                self._set_item_status(
+                    event.index, ItemStatus.CANCELLED, "Not converted — cancelled"
+                )
+            case BatchFinished():
+                self._apply_batch_finished(event)
 
-        if kind == "progress":
-            current, total = event.payload["current"], event.payload["total"]
-            name = self.items[event.index].path.name
-            if total > 0:
-                self.bar_file["value"] = (current / total) * 100
-                self.var_file_status.set(f"{name} — page {current} of {total}")
-            else:
-                self.bar_file["value"] = 0
-                self.var_file_status.set(f"{event.payload['stage']} {name}")
-            return
+    def _apply_file_started(self, event: FileStarted) -> None:
+        """Mark a file as in progress."""
+        item = self.items[event.index]
+        item.status = ItemStatus.RUNNING
+        self.queue_panel.update_row(event.index, item)
+        self.progress.set_file_progress(0.0, f"Converting {item.path.name}")
+        if event.total > 1:
+            self.progress.set_batch_progress(event.position, event.total)
 
-        if kind == "file_done":
-            item = self.items[event.index]
-            item.status = ItemStatus.DONE
-            item.markdown = event.payload["markdown"]
-            item.output = Path(event.payload["output"]) if event.payload["output"] else None
-            notes = event.payload.get("notes") or []
-            item.detail = "; ".join(notes)
-            self._update_row(event.index)
-            self._set_preview(item.markdown)
-            self.bar_file["value"] = 100
-            self._advance_batch(event.payload["position"], event.payload["total"])
-            return
-
-        if kind == "file_failed":
-            item = self.items[event.index]
-            item.status = ItemStatus.FAILED
-            item.detail = event.payload["message"]
-            self._update_row(event.index)
-            self._advance_batch(event.payload["position"], event.payload["total"])
-            return
-
-        if kind in ("file_cancelled", "cancelled_remaining"):
-            item = self.items[event.index]
-            item.status = ItemStatus.CANCELLED
-            item.detail = "Not converted — cancelled"
-            self._update_row(event.index)
-            return
-
-        if kind == "batch_done":
-            self._finish_batch(event.payload)
-            return
-
-    def _advance_batch(self, position: int, total: int) -> None:
-        if total > 0:
-            self.bar_batch["value"] = (position / total) * 100
-            self.var_batch_status.set(f"{position} of {total} files")
-
-    def _update_row(self, index: int) -> None:
-        item = self.items[index]
-        tags = []
-        if item.status is ItemStatus.SKIPPED:
-            tags.append("skipped")
-        elif item.status is ItemStatus.FAILED:
-            tags.append("failed")
-        elif item.status is ItemStatus.DONE:
-            tags.append("done")
-        status = item.status.value
-        if item.detail:
-            status = f"{status} — {item.detail}"
-        try:
-            self.tree.item(str(index), values=(status,), tags=tuple(tags))
-            self.tree.see(str(index))
-        except tk.TclError:
-            pass
-
-    def _finish_batch(self, payload: dict) -> None:
-        self.ui_state.to_idle()
-        completed = payload["completed"]
-        failed = payload["failed"]
-        cancelled = payload["cancelled"]
-
-        if cancelled:
-            message = f"Cancelled. {completed} file(s) were converted and saved."
-        elif failed:
-            message = f"Finished. {completed} converted, {failed} failed."
+    def _apply_file_progress(self, event: FileProgress) -> None:
+        """Update progress within the current file."""
+        name = self.items[event.index].path.name
+        if event.total > 0:
+            self.progress.set_file_progress(
+                event.current / event.total, f"{name} — page {event.current} of {event.total}"
+            )
         else:
-            message = f"Finished. {completed} file(s) converted."
-        self.var_file_status.set(message)
-        if not cancelled:
-            self.bar_batch["value"] = 100
-        self._refresh_output_display()
+            self.progress.set_file_progress(0.0, f"{event.stage} {name}")
 
-    # ------------------------------------------------------------- state hook
+    def _apply_file_converted(self, event: FileConverted) -> None:
+        """Record a successful conversion and show its output."""
+        item = self.items[event.index]
+        item.status = ItemStatus.DONE
+        item.markdown = event.markdown
+        item.output = event.output
+        item.detail = "; ".join(event.notes)
+        self.queue_panel.update_row(event.index, item)
+        self.preview.show(item.markdown)
+        self.progress.set_file_progress(1.0, self.progress.file_status_var.get())
+        self.progress.set_batch_progress(event.position, event.total)
+
+    def _apply_file_failed(self, event: FileFailed) -> None:
+        """Record a failed conversion."""
+        self._set_item_status(event.index, ItemStatus.FAILED, event.message)
+        self.progress.set_batch_progress(event.position, event.total)
+
+    def _set_item_status(self, index: int, status: ItemStatus, detail: str) -> None:
+        """Set one item's status and refresh its row."""
+        item = self.items[index]
+        item.status = status
+        item.detail = detail
+        self.queue_panel.update_row(index, item)
+
+    def _apply_batch_finished(self, event: BatchFinished) -> None:
+        """Report the end of the batch and unlock the interface."""
+        self.ui_state.to_idle()
+        if event.cancelled:
+            message = f"Cancelled. {event.completed} file(s) were converted and saved."
+        elif event.failed:
+            message = f"Finished. {event.completed} converted, {event.failed} failed."
+        else:
+            message = f"Finished. {event.completed} file(s) converted."
+        self.progress.finish(message, completed=not event.cancelled)
+        self._refresh_output_availability()
 
     def _on_state_change(self, state: UiState) -> None:
+        """React to the interface being locked or unlocked."""
         if state is UiState.IDLE:
-            self._sync_ocr_dependants()
-            self.btn_cancel.configure(state="disabled")
-
-    # ------------------------------------------------------------------ close
+            self.controls.sync_dependent_controls()
 
     def on_close(self) -> None:
+        """Confirm, stop any running conversion, save settings and close."""
         if self.ui_state.is_busy:
-            if not messagebox.askyesno(
+            confirmed = messagebox.askyesno(
                 APP_TITLE,
                 "A conversion is still running.\n\n"
                 "Cancel it and close? Files already converted will be kept.",
-            ):
+            )
+            if not confirmed:
                 return
-            self.cancel_event.set()
-            if self.worker is not None:
-                self.worker.join(timeout=5)
 
+        self.shutdown()
         self.settings.window_width = self.root.winfo_width()
         self.settings.window_height = self.root.winfo_height()
         self._persist()
         self.root.destroy()
 
 
+def _estimate_text(estimate: estimate_mod.Estimate, files: list[Path]) -> str:
+    """Build the estimated-time line.
+
+    Args:
+        estimate: Predicted work.
+        files: Files the estimate covers.
+
+    Returns:
+        A sentence describing the predicted time and what drives it.
+    """
+    text = (
+        f"Estimated conversion time: {format_duration(estimate.seconds)}"
+        f" for {len(files)} file{'s' if len(files) != 1 else ''}"
+    )
+    details: list[str] = []
+    if estimate.pages:
+        details.append(f"{estimate.pages} page{'s' if estimate.pages != 1 else ''}")
+    if estimate.ocr_pages:
+        details.append(f"{estimate.ocr_pages} needing OCR")
+    if details:
+        text += f" ({', '.join(details)})"
+    return text
+
+
 def main() -> int:
+    """Start the application.
+
+    Returns:
+        The process exit code.
+    """
     bootstrap(diagnostics=False)
 
     root = tk.Tk()
     root.title(APP_TITLE)
     settings = Settings.load()
     root.geometry(f"{settings.window_width}x{settings.window_height}")
-    root.minsize(980, 640)
+    root.minsize(_MIN_WIDTH, _MIN_HEIGHT)
 
-    try:
+    # The platform theme is unavailable on some systems; the default theme is used instead.
+    with suppress(tk.TclError):
         ttk.Style().theme_use("vista")
-    except tk.TclError:
-        pass
 
     app = App(root)
     root.protocol("WM_DELETE_WINDOW", app.on_close)

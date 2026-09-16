@@ -1,0 +1,209 @@
+"""Background conversion of a queue of files.
+
+Tk is not thread-safe, so the worker touches no widget. It posts events to a queue that the
+interface drains on its own thread.
+
+Each file is converted and written independently, in queue order. A cancellation therefore
+discards only the file in progress and those not yet started: every completed output is already
+on disk and is kept.
+"""
+
+from __future__ import annotations
+
+import queue
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..engine.converter import (
+    CollisionPolicy,
+    Converter,
+    OcrOptions,
+    write_output,
+)
+from ..engine.errors import CancelledError, ConversionError
+from ..engine.images import ImageOptions
+from .models import (
+    BatchFinished,
+    ConversionEvent,
+    FileCancelled,
+    FileConverted,
+    FileFailed,
+    FileProgress,
+    FileStarted,
+    QueueItem,
+)
+
+
+@dataclass(frozen=True)
+class _Assignment:
+    """One file's place in the batch."""
+
+    item: QueueItem
+    #: Index of the file in the full queue, including files that will not be converted.
+    index: int
+    #: Zero-based position among the files that will be converted.
+    position: int
+    #: Number of files that will be converted.
+    total: int
+
+
+class ConversionWorker:
+    """Runs a batch conversion on a background thread."""
+
+    def __init__(self, events: queue.Queue[ConversionEvent]) -> None:
+        """Construct the worker.
+
+        Args:
+            events: Queue the worker posts progress and results to.
+        """
+        self._events = events
+        self._cancel = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    @property
+    def is_running(self) -> bool:
+        """Return whether a conversion is currently in progress."""
+        return self._thread is not None and self._thread.is_alive()
+
+    @property
+    def cancel_event(self) -> threading.Event:
+        """Return the event that stops the conversion when set."""
+        return self._cancel
+
+    def start(
+        self,
+        items: list[QueueItem],
+        output_dir: Path,
+        ocr: OcrOptions,
+        images: ImageOptions,
+        collision: CollisionPolicy,
+    ) -> None:
+        """Begin converting *items* on a background thread.
+
+        Args:
+            items: The whole queue. Items that are not convertible are skipped.
+            output_dir: Folder to write output into.
+            ocr: Recognition settings.
+            images: Image handling settings.
+            collision: Policy for an output file that already exists.
+        """
+        self._cancel.clear()
+        self._thread = threading.Thread(
+            target=self._run,
+            args=(list(items), output_dir, ocr, images, collision),
+            daemon=True,
+        )
+        self._thread.start()
+
+    def request_cancel(self) -> None:
+        """Ask the conversion to stop at the next opportunity."""
+        self._cancel.set()
+
+    def join(self, timeout: float) -> None:
+        """Wait for the conversion to finish.
+
+        Args:
+            timeout: Longest time to wait, in seconds.
+        """
+        if self._thread is not None:
+            self._thread.join(timeout=timeout)
+
+    def _run(
+        self,
+        items: list[QueueItem],
+        output_dir: Path,
+        ocr: OcrOptions,
+        images: ImageOptions,
+        collision: CollisionPolicy,
+    ) -> None:
+        """Convert every convertible item, posting one event per state change."""
+        converter = Converter(ocr=ocr, images=images)
+        completed = 0
+        failed = 0
+        indices = [index for index, item in enumerate(items) if item.convertible]
+        total = len(indices)
+
+        for position, index in enumerate(indices):
+            if self._cancel.is_set():
+                self._events.put(FileCancelled(index=index))
+                continue
+
+            self._events.put(FileStarted(index=index, position=position, total=total))
+            assignment = _Assignment(item=items[index], index=index, position=position, total=total)
+            outcome = self._convert_one(converter, assignment, output_dir, collision)
+            if isinstance(outcome, FileConverted):
+                completed += 1
+            elif isinstance(outcome, FileFailed):
+                failed += 1
+            self._events.put(outcome)
+
+        self._events.put(
+            BatchFinished(
+                completed=completed,
+                failed=failed,
+                total=total,
+                cancelled=self._cancel.is_set(),
+            )
+        )
+
+    def _convert_one(
+        self,
+        converter: Converter,
+        assignment: _Assignment,
+        output_dir: Path,
+        collision: CollisionPolicy,
+    ) -> FileConverted | FileFailed | FileCancelled:
+        """Convert a single file and return the event describing the outcome.
+
+        Args:
+            converter: Converter to use, shared across the batch.
+            assignment: The file and its position in the batch.
+            output_dir: Folder to write output into.
+            collision: Policy for an output file that already exists.
+
+        Returns:
+            The event describing what happened to this file.
+        """
+        index = assignment.index
+
+        def report(stage: str, current: int, page_total: int) -> None:
+            self._events.put(
+                FileProgress(index=index, stage=stage, current=current, total=page_total)
+            )
+
+        try:
+            result = converter.convert_file(
+                assignment.item.path,
+                progress=report,
+                cancel=self._cancel,
+                output_dir=output_dir,
+            )
+            written = write_output(
+                result.markdown, assignment.item.path, output_dir, collision=collision
+            )
+        except CancelledError:
+            return FileCancelled(index=index)
+        except ConversionError as exc:
+            return FileFailed(
+                index=index,
+                message=exc.user_message(),
+                position=assignment.position + 1,
+                total=assignment.total,
+            )
+        except Exception:  # noqa: BLE001  (contained: one file must not stop the batch)
+            return FileFailed(
+                index=index,
+                message="An unexpected error occurred while converting this file.",
+                position=assignment.position + 1,
+                total=assignment.total,
+            )
+
+        return FileConverted(
+            index=index,
+            markdown=result.markdown,
+            output=written,
+            notes=list(result.notes),
+            position=assignment.position + 1,
+            total=assignment.total,
+        )
