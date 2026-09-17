@@ -18,6 +18,7 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from . import pagetext
 from .errors import CorruptFileError, PasswordProtectedError
 from .safelog import get_logger
 
@@ -316,7 +317,9 @@ def diagram_boxes(page: Page) -> list[tuple[float, float, float, float]]:
     return regions
 
 
-def analyse_pdf(path: Path, *, detect_diagrams: bool = False) -> list[PageAnalysis]:
+def analyse_pdf(
+    path: Path, *, detect_diagrams: bool = False, extract_tables: bool = True
+) -> list[PageAnalysis]:
     """Analyse every page of a PDF.
 
     A page that cannot be analysed is reported as :attr:`Coverage.NONE`, which routes it to
@@ -326,6 +329,8 @@ def analyse_pdf(path: Path, *, detect_diagrams: bool = False) -> list[PageAnalys
     Args:
         path: PDF to analyse.
         detect_diagrams: Whether to search for vector diagram regions.
+        extract_tables: Whether page text preserves tables as Markdown tables. Disabled where
+            only the amount of text matters, such as when sampling pages to estimate a run.
 
     Returns:
         One analysis per page, in page order.
@@ -352,7 +357,7 @@ def analyse_pdf(path: Path, *, detect_diagrams: bool = False) -> list[PageAnalys
     with pdf_context as pdf:
         for index, page in enumerate(pdf.pages):
             try:
-                text = page.extract_text() or ""
+                text = pagetext.extract(page) if extract_tables else (page.extract_text() or "")
                 char_count = len(text.strip())
                 analyses.append(
                     PageAnalysis(

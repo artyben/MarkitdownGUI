@@ -345,13 +345,14 @@ CONVERSION = RequirementGroup(
             id="F2.3",
             statement="A table that exists only as an image becomes a Markdown table.",
             mechanism=(
-                "A table-structure model recovers the grid. A result is accepted as a table only "
-                "when a sufficient proportion of its cells contain text, because the model "
-                "imposes a grid on any image containing rectangular shapes and would otherwise "
-                "report a diagram as a sparse table. Table recovery runs on a page's regions "
-                "whatever the recognition mode: whole-page recognition returns a table's "
-                "contents as loose text, losing the column structure, so in force mode the "
-                "region pass still runs and the page pass is suppressed over the table's area."
+                "A table-structure model recovers the grid from an image. A result is accepted "
+                "as a table only when a sufficient proportion of its cells contain text, "
+                "because the model imposes a grid on any image containing rectangular shapes "
+                "and would otherwise report a diagram as a sparse table. Table recovery runs on "
+                "a page's regions whatever the recognition mode: whole-page recognition returns "
+                "a table's contents as loose text, losing the column structure, so in force "
+                "mode the region pass still runs and the page pass is suppressed over the "
+                "table's area."
             ),
             implemented_by=("src/markitdown_gui/engine/ocr/tables.py",),
             verified_by=(
@@ -363,6 +364,36 @@ CONVERSION = RequirementGroup(
                 f"{EST}::test_sparse_grid_is_rejected_as_a_table",
                 f"{EST}::test_table_block_is_not_blockquoted",
                 f"{EST}::test_pipes_in_cells_are_escaped",
+            ),
+        ),
+        Requirement(
+            id="F2.4",
+            statement=(
+                "A table ruled in a PDF's own content is converted to a Markdown table, and the "
+                "result does not depend on any other setting."
+            ),
+            mechanism=(
+                "Every PDF page is read by one route, whatever the recognition and image "
+                "settings. Ruled tables are located and converted, and emitted in reading order "
+                "with the prose around them. Only ruled tables are detected: detection by "
+                "column alignment was measured against real technical manuals and rejected, "
+                "because it shreds prose into columns and splits words across cells. Text given "
+                "a false structure is worse than text with none, because the loss is invisible. "
+                "A detected region that does not convert is emitted as ordinary text, so a "
+                "false detection costs nothing."
+            ),
+            implemented_by=(
+                "src/markitdown_gui/engine/pagetext.py",
+                "src/markitdown_gui/engine/ocr/tables.py",
+                "src/markitdown_gui/engine/converter.py",
+            ),
+            verified_by=(
+                f"{CONV}::test_a_ruled_table_becomes_a_markdown_table",
+                f"{CONV}::test_text_around_a_table_keeps_its_reading_order",
+                f"{CONV}::test_table_output_does_not_depend_on_the_recognition_setting",
+                f"{CONV}::test_table_output_does_not_depend_on_the_image_setting",
+                f"{CONV}::test_a_blank_form_is_not_a_table",
+                f"{CONV}::test_prose_only_pages_produce_no_tables",
             ),
         ),
         Requirement(

@@ -67,6 +67,61 @@ def corpus(tmp_path_factory: pytest.TempPathFactory) -> Path:
         )
     pdf.output(str(root / "text_layer.pdf"))
 
+    # --- PDF with a ruled table, and prose either side of it ---
+    # Ruled tables are the case the text-layer table extraction is for. Prose above and below
+    # guards the reading order, which band-by-band assembly could disturb.
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_font("helvetica", size=11)
+    pdf.multi_cell(
+        0,
+        7,
+        "PROLOGUE. The figures below summarise regional performance for the period.",
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.ln(4)
+    with pdf.table() as built:
+        for row in (
+            ("Region", "Q1", "Q2", "Q3"),
+            ("North", "1200", "1450", "1610"),
+            ("South", "980", "1020", "1105"),
+            ("East", "1340", "1290", "1388"),
+        ):
+            built_row = built.row()
+            for cell in row:
+                built_row.cell(cell)
+    pdf.ln(4)
+    pdf.multi_cell(
+        0,
+        7,
+        "EPILOGUE. Figures are drawn from the consolidated ledger and are unaudited.",
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.output(str(root / "ruled_table.pdf"))
+
+    # --- PDF with a ruled but nearly empty grid: a blank form, not a table ---
+    # The detector does offer this as a table, so the fixture exercises the rejection rather
+    # than passing because nothing was detected.
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_font("helvetica", size=11)
+    pdf.multi_cell(0, 7, "INSPECTION RECORD. Complete in ink.", new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(3)
+    with pdf.table() as built:
+        for row in (
+            ("Item", "Result", "Initials", "Date"),
+            ("1", "", "", ""),
+            ("2", "", "", ""),
+            ("3", "", "", ""),
+            ("4", "", "", ""),
+        ):
+            built_row = built.row()
+            for cell in row:
+                built_row.cell(cell)
+    pdf.output(str(root / "blank_form.pdf"))
+
     # --- scanned PDF: an image of text, no text layer ---
     page = np.full((1100, 850, 3), 255, dtype=np.uint8)
     y = 140

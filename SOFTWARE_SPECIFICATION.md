@@ -319,22 +319,49 @@ Verified by eight tests; see requirement F1.2 in `docs/TRACEABILITY.md`.
 ```
 1. Identify type    — Magika content-based detection, extension as fallback
 2. Select converter — from the pruned allow-list (§9.1.1); reject if unsupported
-3. Convert          — MarkItDown, in memory
+3. Convert          — MarkItDown for every format except PDF; PDFs page by page (§4.1.1)
 4. OCR augmentation — if enabled (§4.2)
 5. Post-process     — normalise headings and whitespace; apply image policy
 6. Write            — <name>.md to the output folder, per collision policy
 7. Tear down        — delete the per-run temporary directory (§9.2.3)
 ```
 
+#### 4.1.1 PDFs, and why they are read page by page
+
+A PDF is read a page at a time for three reasons: recognised content must be interleaved at the
+point it belongs, figures must be located, and tables must be extracted as tables rather than
+flattened into the surrounding prose. Plain extraction returns a table's cells in reading order
+with nothing to record which column a value belonged to, so a score of 90% against one measure and
+97% against another arrive as adjacent words in a sentence. For a document destined for an AI
+system this is the most damaging loss a converter can inflict, because the reader cannot see that
+it has occurred.
+
+Tables ruled in the document's own content are therefore located, converted to Markdown tables,
+and emitted in reading order with the prose around them.
+
+Only ruled tables are detected. Detection by column alignment, which finds tables in documents
+that draw none of their rules, was measured against real technical manuals and rejected: it shreds
+ordinary prose into columns and splits words across cells. Text that has been given a false
+structure is worse than text with none. Where a document's tables are unruled they are recovered
+instead from the rendered page by recognition (§4.2), where the result is marked as recognised and
+can be judged accordingly. A detected region that does not convert to a usable table is emitted as
+ordinary text, so a false detection costs nothing.
+
+This route is the same whatever the settings, so a document's tables do not change shape when an
+unrelated option is toggled.
+
+Verified by six tests; see requirement F2.4 in `docs/TRACEABILITY.md`.
+
 ### 4.2 OCR augmentation
 
-OCR is additive: it does not replace or degrade MarkItDown output.
+OCR is additive: it adds to the text already extracted from the document and does not replace
+it.
 
 **Auto mode** — decided per page (PDF) or per embedded image (all other formats):
 
 | Text-layer coverage | Action |
 |---|---|
-| High | MarkItDown text is authoritative. OCR runs only on image regions within the page. Nothing overlaps, so no deduplication is required. |
+| High | The page's own text is authoritative. OCR runs only on image regions within the page. Nothing overlaps, so no deduplication is required. |
 | Low or none | The page is a scan. Full-page OCR. |
 | Mixed | Both, with a similarity check discarding any OCR line duplicating existing text. |
 

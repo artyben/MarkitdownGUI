@@ -15,10 +15,10 @@ requirement apparently verified by a test that no longer runs.
 
 | Measure | Count |
 |---|---|
-| Requirements | 30 |
-| Test cases in the suite | 175 |
-| Distinct test functions | 138 |
-| Test functions cited as evidence | 136 |
+| Requirements | 31 |
+| Test cases in the suite | 181 |
+| Distinct test functions | 144 |
+| Test functions cited as evidence | 142 |
 
 The case count exceeds the function count because some tests run once per input format.
 Tests not cited here verify behaviour at a finer grain than a requirement statement, or
@@ -45,6 +45,7 @@ requirement is broken.
 | F2.1 | Scanned documents, which carry no text, are converted to readable text. | 2 |
 | F2.2 | Recognition never degrades what extraction already produced. | 7 |
 | F2.3 | A table that exists only as an image becomes a Markdown table. | 8 |
+| F2.4 | A table ruled in a PDF's own content is converted to a Markdown table, and the result does not depend on any other setting. | 6 |
 | F3.1 | Document figures can be exported as image files alongside the Markdown. | 9 |
 | F3.4 | A figure found by more than one detector is exported once. | 8 |
 | F3.2 | An image name inside a document cannot influence where a file is written. | 3 |
@@ -266,7 +267,7 @@ Where a page has a usable text layer, recognition is confined to the image regio
 
 ### F2.3 — A table that exists only as an image becomes a Markdown table.
 
-A table-structure model recovers the grid. A result is accepted as a table only when a sufficient proportion of its cells contain text, because the model imposes a grid on any image containing rectangular shapes and would otherwise report a diagram as a sparse table. Table recovery runs on a page's regions whatever the recognition mode: whole-page recognition returns a table's contents as loose text, losing the column structure, so in force mode the region pass still runs and the page pass is suppressed over the table's area.
+A table-structure model recovers the grid from an image. A result is accepted as a table only when a sufficient proportion of its cells contain text, because the model imposes a grid on any image containing rectangular shapes and would otherwise report a diagram as a sparse table. Table recovery runs on a page's regions whatever the recognition mode: whole-page recognition returns a table's contents as loose text, losing the column structure, so in force mode the region pass still runs and the page pass is suppressed over the table's area.
 
 **Implemented in:** `src/markitdown_gui/engine/ocr/tables.py`
 
@@ -280,6 +281,21 @@ A table-structure model recovers the grid. A result is accepted as a table only 
 - `tests/test_estimate_and_merge.py::test_sparse_grid_is_rejected_as_a_table`
 - `tests/test_estimate_and_merge.py::test_table_block_is_not_blockquoted`
 - `tests/test_estimate_and_merge.py::test_pipes_in_cells_are_escaped`
+
+### F2.4 — A table ruled in a PDF's own content is converted to a Markdown table, and the result does not depend on any other setting.
+
+Every PDF page is read by one route, whatever the recognition and image settings. Ruled tables are located and converted, and emitted in reading order with the prose around them. Only ruled tables are detected: detection by column alignment was measured against real technical manuals and rejected, because it shreds prose into columns and splits words across cells. Text given a false structure is worse than text with none, because the loss is invisible. A detected region that does not convert is emitted as ordinary text, so a false detection costs nothing.
+
+**Implemented in:** `src/markitdown_gui/engine/pagetext.py`, `src/markitdown_gui/engine/ocr/tables.py`, `src/markitdown_gui/engine/converter.py`
+
+**Verified by:**
+
+- `tests/test_conversion.py::test_a_ruled_table_becomes_a_markdown_table`
+- `tests/test_conversion.py::test_text_around_a_table_keeps_its_reading_order`
+- `tests/test_conversion.py::test_table_output_does_not_depend_on_the_recognition_setting`
+- `tests/test_conversion.py::test_table_output_does_not_depend_on_the_image_setting`
+- `tests/test_conversion.py::test_a_blank_form_is_not_a_table`
+- `tests/test_conversion.py::test_prose_only_pages_produce_no_tables`
 
 ### F3.1 — Document figures can be exported as image files alongside the Markdown.
 

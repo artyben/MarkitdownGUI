@@ -1,13 +1,13 @@
 # Test Report
 
-**Product:** MarkItDown GUI 0.2.1 · **Date:** 16 September 2026
+**Product:** MarkItDown GUI 0.2.1 · **Date:** 17 September 2026
 **Platform:** Windows · Python 3.12.10
 
 Generated from an actual test run by `tools/generate_test_report.py`. The per-suite counts are reconciled against the pytest total, and the report is not written if they disagree.
 
 ## Result: **ALL TESTS PASSED**
 
-`164 passed in 48.27s`
+`181 passed in 100.50s (0:01:40)`
 
 The whole suite runs as a build gate. `tools/build_release.py` runs it before packaging and produces no installer if any test fails. Which test verifies which requirement is recorded in `../docs/TRACEABILITY.md`, generated from the same suite.
 
@@ -16,12 +16,12 @@ The whole suite runs as a build gate. `tools/build_release.py` runs it before pa
 | Requirement A1 — fully local operation | 21 | PASS |
 | Requirement A2 — no duplication or retention | 11 | PASS |
 | Requirement A3 — no logging of file details | 14 | PASS |
-| Conversion correctness | 22 | PASS |
-| Estimation, scanning and OCR merge logic | 30 | PASS |
+| Conversion correctness | 31 | PASS |
+| Estimation, scanning and OCR merge logic | 38 | PASS |
 | Image export | 28 | PASS |
 | Interface behaviour | 10 | PASS |
 | Hostile and edge-case inputs | 28 | PASS |
-| **Total** | **164** | **PASS** |
+| **Total** | **181** | **PASS** |
 
 ---
 
@@ -47,13 +47,13 @@ Converts the entire corpus with diagnostics **forced on at DEBUG**, the most ver
 
 ### Conversion correctness
 
-`tests/test_conversion.py` — 22 tests, all passing
+`tests/test_conversion.py` — 31 tests, all passing
 
 Per-format conversion across PDF, DOCX, PPTX, XLSX, CSV, JSON, HTML and images; PowerPoint charts converting to Markdown data tables; scanned PDFs recovered by OCR; images of tables becoming real Markdown tables; OCR proven additive (extracted text is never lost when OCR is enabled); and typed, presentable errors for every failure mode.
 
 ### Estimation, scanning and OCR merge logic
 
-`tests/test_estimate_and_merge.py` — 30 tests, all passing
+`tests/test_estimate_and_merge.py` — 38 tests, all passing
 
 Directory scanning correctly separating convertible from unsupported files with a reason for each; time estimation; duplicate suppression; reading-order reconstruction; HTML-to-Markdown table conversion; rejection of sparse grids so a diagram is not misreported as a table; and refusal to fetch externally referenced images.
 

@@ -213,3 +213,85 @@ def test_auto_mode_recovers_the_same_table(corpus: Path) -> None:
 
     assert result.tables_recognised >= 1
     assert "| North |" in result.markdown
+
+
+# --- text-layer tables ------------------------------------------------------------------------
+
+
+def test_a_ruled_table_becomes_a_markdown_table(corpus: Path, no_ocr_options: OcrOptions) -> None:
+    """A table ruled in the document itself must not arrive as flattened text."""
+    result = Converter(ocr=no_ocr_options).convert_file(corpus / "ruled_table.pdf")
+
+    assert "| Region | Q1 | Q2 | Q3 |" in result.markdown
+    assert "| North | 1200 | 1450 | 1610 |" in result.markdown
+
+
+def test_text_around_a_table_keeps_its_reading_order(
+    corpus: Path, no_ocr_options: OcrOptions
+) -> None:
+    """Assembling a page from bands must not reorder the prose around a table."""
+    markdown = Converter(ocr=no_ocr_options).convert_file(corpus / "ruled_table.pdf").markdown
+
+    prologue = markdown.index("PROLOGUE")
+    table = markdown.index("| Region |")
+    epilogue = markdown.index("EPILOGUE")
+    assert prologue < table < epilogue
+
+
+def test_table_output_does_not_depend_on_the_recognition_setting(corpus: Path) -> None:
+    """Toggling recognition must not change the tables extracted from the text layer.
+
+    This is the invariant the single extraction path exists to provide: recognition adds to the
+    document's own text, it does not replace it.
+    """
+    source = corpus / "ruled_table.pdf"
+    without = Converter(ocr=OcrOptions(enabled=False)).convert_file(source).markdown
+    with_ocr = Converter(ocr=OcrOptions(enabled=True, mode="auto")).convert_file(source).markdown
+
+    table_rows = [line for line in without.splitlines() if line.startswith("|")]
+    assert table_rows, "Expected the fixture to produce a table"
+    for row in table_rows:
+        assert row in with_ocr, f"Recognition changed a text-layer table row: {row}"
+
+
+def test_table_output_does_not_depend_on_the_image_setting(corpus: Path) -> None:
+    """Nor must an image option change them."""
+    source = corpus / "ruled_table.pdf"
+    plain = Converter(ocr=OcrOptions(enabled=False)).convert_file(source).markdown
+    exported = (
+        Converter(
+            ocr=OcrOptions(enabled=False), images=ImageOptions(mode="export", export_diagrams=True)
+        )
+        .convert_file(source, output_dir=corpus / "_table_setting_out")
+        .markdown
+    )
+
+    for row in [line for line in plain.splitlines() if line.startswith("|")]:
+        assert row in exported, f"An image option changed a text-layer table row: {row}"
+
+
+def test_a_blank_form_is_not_a_table(corpus: Path, no_ocr_options: OcrOptions) -> None:
+    """Ruled lines are not sufficient: a mostly empty grid is a form, not a table.
+
+    The detector does offer this grid as a table, so what is under test is the rejection, not
+    the absence of a detection. The first assertion holds that to account: were the fixture to
+    stop being detected, this test would silently stop testing anything.
+    """
+    import pdfplumber  # noqa: PLC0415  (deferred: heavy optional dependency)
+
+    with pdfplumber.open(str(corpus / "blank_form.pdf")) as document:
+        offered = len(document.pages[0].find_tables())
+    assert offered >= 1, "Fixture is no longer detected as a table; this test would be vacuous"
+
+    result = Converter(ocr=no_ocr_options).convert_file(corpus / "blank_form.pdf")
+
+    assert "|" not in result.markdown, "A blank form was mistaken for a table"
+    assert "INSPECTION RECORD" in result.markdown, "The form's text was lost with its rejection"
+
+
+def test_prose_only_pages_produce_no_tables(corpus: Path, no_ocr_options: OcrOptions) -> None:
+    """A document with no tables must not acquire any."""
+    result = Converter(ocr=no_ocr_options).convert_file(corpus / "text_layer.pdf")
+
+    assert "|" not in result.markdown
+    assert "Quarterly Operations Report" in result.markdown

@@ -5,11 +5,14 @@ reference to the interface: progress is reported through a callback and cancella
 :class:`threading.Event`, so the same code serves the interface, the test suite and the headless
 checker.
 
-PDF text is obtained by one of two routes. When neither recognition nor image export is active,
-the converter library's own output is used unchanged. Otherwise text is taken from the per-page
-coverage analysis, so that recognised content can be interleaved at the correct point in the
-document. Both routes are text-layer extraction; the second exists to obtain page boundaries,
-which whole-document extraction does not provide.
+Every other format is converted by the library and returned unchanged. PDFs take a page-oriented
+route of their own, because a PDF must be read page by page for three reasons: recognised
+content has to be interleaved at the point it belongs, figures have to be located, and tables
+have to be extracted as tables rather than flattened into the surrounding prose.
+
+That route is the same whatever the settings. Recognition and image export add to a page's text;
+they do not replace it. A document's tables therefore do not change shape when an unrelated
+option is toggled, which was not true while the two routes used different extraction libraries.
 """
 
 from __future__ import annotations
@@ -330,44 +333,51 @@ class Converter:
     def _convert_pdf(
         self, path: Path, report: ProgressCallback, cancellation: _Cancellation
     ) -> ConversionResult:
-        """Convert a PDF, choosing between the text-only and page-oriented routes."""
-        if not self._needs_image_regions:
-            return self._convert_pdf_text_only(path, report, cancellation)
+        """Convert a PDF.
 
+        Every PDF takes the same route to its text, whether or not recognition and image export
+        are active, so that a document's tables do not change shape when an unrelated option is
+        toggled. Recognition and export add to that text; they do not replace it.
+        """
+        # Opening the document reads only its cross-reference table and raises the appropriate
+        # typed error. Without this check a damaged PDF falls through to the plain-text
+        # converter and produces unusable output instead of reporting a failure.
+        raster.page_count(path)
+
+        report("Analysing", 0, 0)
         analyses = coverage_mod.analyse_pdf(
             path, detect_diagrams=self.images.export and self.images.export_diagrams
         )
         cancellation.check()
+
+        if not self._needs_image_regions:
+            return self._assemble_text_only(path, analyses)
+
         return self._convert_pdf_pages(path, analyses, report, cancellation)
 
-    def _convert_pdf_text_only(
-        self, path: Path, report: ProgressCallback, cancellation: _Cancellation
-    ) -> ConversionResult:
-        """Convert a PDF using text extraction alone.
+    def _assemble_text_only(self, path: Path, analyses: list[PageAnalysis]) -> ConversionResult:
+        """Assemble a PDF from its page text alone, without recognition or export.
 
-        Coverage analysis parses the whole document, and on this route its only purpose would be
-        to explain an empty result. It is therefore deferred until an empty result occurs.
+        Args:
+            path: Document being converted, for error reporting.
+            analyses: Per-page analyses, whose text already carries any tables.
+
+        Returns:
+            The converted document.
 
         Raises:
             NoTextLayerError: If the document has no text layer.
             EmptyDocumentError: If the document yields no content for another reason.
         """
-        # Opening the document reads only its cross-reference table and raises the appropriate
-        # typed error. Without this check a damaged PDF falls through to the plain-text
-        # converter and produces unusable output instead of reporting a failure.
-        pages = raster.page_count(path)
-
-        report("Converting", 0, 0)
-        markdown = self._markitdown_text(path)
-        cancellation.check()
+        parts = [(analysis.page_number, analysis.text, "") for analysis in analyses]
+        markdown = merge_mod.assemble_pdf(parts)
 
         if not markdown.strip():
-            analyses = coverage_mod.analyse_pdf(path)
             if coverage_mod.document_has_no_text_layer(analyses):
                 raise NoTextLayerError(filename=path.name)
             raise EmptyDocumentError(filename=path.name)
 
-        return ConversionResult(markdown=markdown, pages_total=pages)
+        return ConversionResult(markdown=markdown, pages_total=len(analyses))
 
     def _convert_pdf_pages(
         self,

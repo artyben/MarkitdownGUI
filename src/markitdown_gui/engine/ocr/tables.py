@@ -140,11 +140,27 @@ def html_table_to_markdown(html: str) -> str | None:
         cells = [_TAG.sub("", cell).replace("\n", " ").strip() for cell in _CELL.findall(row_html)]
         if cells:
             rows.append(cells)
+    return rows_to_markdown(rows)
 
+
+def rows_to_markdown(rows: list[list[str]]) -> str | None:
+    """Convert a grid of cells to a Markdown table.
+
+    Shared by both routes that produce tables — recognition of an image, and extraction from a
+    PDF's own text layer — so that a table reads the same however it was obtained.
+
+    Args:
+        rows: Cells by row. Rows may be ragged and cells may be empty.
+
+    Returns:
+        A Markdown table, or None if the grid is not tabular enough to be worth emitting: fewer
+        than two rows or two columns, or fewer than :data:`MIN_CELL_FILL_RATIO` of cells filled.
+        A sparse grid is usually a diagram or a ruled form rather than a table.
+    """
     if len(rows) < _MIN_ROWS:
         return None
 
-    width = max(len(row) for row in rows)
+    width = max((len(row) for row in rows), default=0)
     if width < _MIN_COLUMNS:
         return None
     rows = [row + [""] * (width - len(row)) for row in rows]
