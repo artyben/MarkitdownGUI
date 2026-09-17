@@ -51,7 +51,7 @@ src/markitdown_gui/
   gui/             Tkinter interface, UI state machine, settings
 packaging/         PyInstaller spec, runtime hook, Inno Setup script
 tools/             Build, model fetch, licence collection, profiling, checks
-tests/             164 tests, all run as build gates
+tests/             213 tests, all run as build gates
 compliance/        The review pack
 ```
 

@@ -92,7 +92,8 @@ suppressed only where deferral is intentional.
 | 2 | GUI, packaging, tools | Complete |
 | 3 | Tests | Complete |
 | 4 | Documentation restructure and traceability matrix | Complete |
-| 5 | Verification, rebuild, release | Pending |
+| 5 | Verification, rebuild, release | Complete |
+| 6 | Functional improvements from the real-document evaluation | Complete |
 
 ## Outcome after stages 0 to 3
 
@@ -101,7 +102,7 @@ suppressed only where deferral is intentional.
 | Lint violations | 672 | **0** |
 | Files not conforming to the formatter | 25 of 51 | **0 of 59** |
 | Strict type errors | 81 | **0** |
-| Tests | 154 passing | **164 passing** |
+| Tests | 154 passing | **213 passing** |
 
 All four gates pass across `src/`, `tools/`, `packaging/` and `tests/`. Suppressions are limited
 to those declared in `pyproject.toml` and the per-site deferred-import markers described in
@@ -136,7 +137,33 @@ requirements, each naming its implementing modules and the tests that verify it.
 `tools/generate_traceability.py` renders `TRACEABILITY.md` from that registry and fails if a cited
 test no longer exists. It runs as a release gate, so the matrix cannot drift from the suite.
 
-125 of the 127 test functions are cited as evidence for a requirement. Regenerating the report in
-`compliance/TEST_REPORT.md` also exposed that its count reconciliation had been failing silently
-since the interface suite was added, so the report had not been rewritten; the suite is now
-included and the counts reconcile.
+Of the test functions in the suite, all but a handful are cited as evidence for a requirement.
+Regenerating the report in `compliance/TEST_REPORT.md` also exposed that its count reconciliation
+had been failing silently since the interface suite was added, so the report had not been
+rewritten; the suite is now included and the counts reconcile.
+
+### Defects found by evaluating against real documents
+
+Stage 6 converted a corpus of public technical documents — engineering standards,
+illustrated manuals, scanned technical manuals and financial tabulations — and assessed the output as a
+downstream AI system would receive it. Six further defects were found, none of which the test
+suite could have caught, because each concerned the quality of a result rather than its
+correctness.
+
+1. **Two extraction paths.** A PDF took one route to its text with recognition off and another
+   with it on, so toggling an unrelated option changed the document's tables. The specification
+   described behaviour the code did not have.
+2. **Tables flattened rather than extracted.** Ruled tables arrived as loose text, losing the
+   association between a value and its column.
+3. **Overlapping regions.** A figure detected both as a raster image and as a vector cluster was
+   exported twice and its labels recognised twice.
+4. **Force mode discarded table structure**, because region handling was skipped whenever a page
+   was covered by full-page recognition.
+5. **Inline image mode did nothing on PDFs**, silently.
+6. **Figure detection returned prose and tables**, so an exported folder could not be browsed.
+
+The evaluation also corrected a measurement error of its own. A structural check of table quality
+counted 25 usable tables in a scanned manual that were in fact prose shredded into columns: well
+formed, and meaningless. A metric that cannot distinguish a table from well-formed nonsense is not
+a measure of quality, and the finding changed a design decision — detection by column alignment
+was rejected on the strength of it.

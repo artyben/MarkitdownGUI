@@ -1,6 +1,6 @@
 # MarkItDown GUI — Software Specification
 
-**Document version:** 2.0 · **Date:** 16 September 2026 · **Product version:** 0.2.1
+**Document version:** 2.0 · **Date:** 16 September 2026 · **Product version:** 0.3.0
 
 This document describes what the software does, how it is built, and how it satisfies the
 operating constraints set for it. Sections 1 to 8 describe the product. Section 9 states each
@@ -193,7 +193,7 @@ positives, which is why the option is off by default and labelled experimental i
 All writing is confined to `engine/images.py`, the only module in the application that writes image
 data, so the set of locations that can receive document content is established by reading one file.
 
-Verified by 23 tests in `tests/test_image_export.py`; see requirements F3.1 to F3.3 in
+Verified by 35 tests in `tests/test_image_export.py`; see requirements F3.1 to F3.4 in
 `docs/TRACEABILITY.md`.
 
 ---

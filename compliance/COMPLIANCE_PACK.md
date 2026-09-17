@@ -1,6 +1,6 @@
 # MarkItDown GUI — Compliance Pack
 
-**Product:** MarkItDown GUI 0.2.1 · **Date:** 16 September 2026
+**Product:** MarkItDown GUI 0.3.0 · **Date:** 17 September 2026
 **Audience:** information security, application approval and compliance reviewers.
 
 This pack states what the application does, what it does not do, and for each claim the evidence
@@ -116,7 +116,7 @@ redistributed) — are analysed in `LICENCE_INVENTORY.md` §3.
 
 Claims in this pack rest on three kinds of evidence.
 
-**Automated tests, run as a build gate.** 164 test cases across 127 test functions. The suite runs
+**Automated tests, run as a build gate.** 213 test cases across 176 test functions. The suite runs
 in `tools/build_release.py`; a failure stops the build, so no installer can be produced from a tree
 that does not pass. Composition and results are in `TEST_REPORT.md`.
 
@@ -293,7 +293,7 @@ Markdown and referenced from it.
 - Nothing is inferred. The images are the document's own figures, copied or cropped. No generative
   model is involved (§11).
 
-The feature is covered by 23 tests in `tests/test_image_export.py`.
+The feature is covered by 35 tests in `tests/test_image_export.py`.
 
 ---
 
@@ -407,7 +407,7 @@ and has no update mechanism. Its only inputs are files the user explicitly selec
   runs only on the build machine and is the only part of the project permitted to use the network.
   Its output is hash-verified against the pinned manifest.
 
-Released build 0.2.1: installer SHA-256 recorded in `release/BUILD_REPORT-0.2.1.md`.
+Released build 0.3.0: installer SHA-256 recorded in `release/BUILD_REPORT-0.3.0.md`.
 
 ### 9.1 Code signing — outstanding
 
