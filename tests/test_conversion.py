@@ -177,3 +177,39 @@ def test_progress_callback_reports_pages(corpus: Path, default_options: OcrOptio
     page_events = [e for e in seen if e[2] == 2]
     assert page_events, "Expected page-level progress for a 2-page PDF"
     assert max(e[1] for e in page_events) == 2
+
+
+def test_force_mode_still_recovers_a_table(corpus: Path) -> None:
+    """Force mode recognises whole pages, but a table must still reach the output as a table.
+
+    Whole-page recognition returns a table's contents as loose text, which loses the column
+    structure that makes a table worth having.
+    """
+    result = Converter(
+        ocr=OcrOptions(enabled=True, mode="force", tables=True, mark=True)
+    ).convert_file(corpus / "scanned_table.pdf")
+
+    assert result.tables_recognised >= 1
+    assert "| North |" in result.markdown
+
+
+def test_force_mode_does_not_repeat_the_table_as_loose_text(corpus: Path) -> None:
+    """The page block must not also carry the table's cells as prose."""
+    result = Converter(
+        ocr=OcrOptions(enabled=True, mode="force", tables=True, mark=True)
+    ).convert_file(corpus / "scanned_table.pdf")
+
+    # "North" belongs to the table. Appearing more than once means the page block repeated it.
+    assert result.markdown.count("North") == 1, (
+        "Table content was emitted both as a table and as page text"
+    )
+
+
+def test_auto_mode_recovers_the_same_table(corpus: Path) -> None:
+    """Auto mode is the baseline force mode must not fall short of."""
+    result = Converter(
+        ocr=OcrOptions(enabled=True, mode="auto", tables=True, mark=True)
+    ).convert_file(corpus / "scanned_table.pdf")
+
+    assert result.tables_recognised >= 1
+    assert "| North |" in result.markdown

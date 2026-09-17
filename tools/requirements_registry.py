@@ -348,11 +348,17 @@ CONVERSION = RequirementGroup(
                 "A table-structure model recovers the grid. A result is accepted as a table only "
                 "when a sufficient proportion of its cells contain text, because the model "
                 "imposes a grid on any image containing rectangular shapes and would otherwise "
-                "report a diagram as a sparse table."
+                "report a diagram as a sparse table. Table recovery runs on a page's regions "
+                "whatever the recognition mode: whole-page recognition returns a table's "
+                "contents as loose text, losing the column structure, so in force mode the "
+                "region pass still runs and the page pass is suppressed over the table's area."
             ),
             implemented_by=("src/markitdown_gui/engine/ocr/tables.py",),
             verified_by=(
                 f"{CONV}::test_image_of_table_becomes_a_markdown_table",
+                f"{CONV}::test_auto_mode_recovers_the_same_table",
+                f"{CONV}::test_force_mode_still_recovers_a_table",
+                f"{CONV}::test_force_mode_does_not_repeat_the_table_as_loose_text",
                 f"{EST}::test_html_table_converts_to_markdown",
                 f"{EST}::test_sparse_grid_is_rejected_as_a_table",
                 f"{EST}::test_table_block_is_not_blockquoted",
@@ -379,6 +385,28 @@ CONVERSION = RequirementGroup(
                 f"{IMG}::test_identical_images_are_written_once",
                 f"{IMG}::test_export_works_with_ocr_disabled",
                 f"{IMG}::test_scanned_page_export_does_not_duplicate_its_own_figure",
+            ),
+        ),
+        Requirement(
+            id="F3.4",
+            statement="A figure found by more than one detector is exported once.",
+            mechanism=(
+                "A figure drawn partly as a raster image and partly as vector rules is detected "
+                "twice, the vector bound usually enclosing the raster one together with the "
+                "caption. Regions are planned before use: where two overlap substantially the "
+                "larger is kept. Content hashing cannot detect this, because the two crops "
+                "differ."
+            ),
+            implemented_by=("src/markitdown_gui/engine/coverage.py",),
+            verified_by=(
+                f"{EST}::test_a_figure_found_twice_is_exported_once",
+                f"{EST}::test_two_adjacent_figures_both_survive",
+                f"{EST}::test_slightly_overlapping_figures_both_survive",
+                f"{EST}::test_regions_are_numbered_within_their_kind",
+                f"{EST}::test_numbering_is_contiguous_after_a_duplicate_is_removed",
+                f"{EST}::test_an_image_region_is_preferred_over_an_identical_diagram_region",
+                f"{EST}::test_planning_without_diagrams_returns_the_image_regions_unchanged",
+                f"{EST}::test_degenerate_boxes_do_not_swallow_real_regions",
             ),
         ),
         Requirement(

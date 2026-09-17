@@ -264,3 +264,35 @@ def ocr_text_of(lines: list[OcrLine]) -> str:
         The assembled text. Empty if *lines* is empty.
     """
     return lines_to_text(lines)
+
+
+def suppress_inside(
+    lines: list[OcrLine], boxes: list[tuple[float, float, float, float]]
+) -> list[OcrLine]:
+    """Discard recognised lines whose centre falls inside one of *boxes*.
+
+    Used where a region of the page has already been handled in a better form than the
+    whole-page pass can produce — a table recovered with its column structure intact. Matching
+    on position rather than on text is necessary because the two passes recognise different
+    images, the whole page and a crop of it, and so differ in their output by a character here
+    and there.
+
+    Args:
+        lines: Recognised lines to filter.
+        boxes: Areas to exclude, as ``(x0, top, x1, bottom)`` in pixels of the same image the
+            lines were recognised from.
+
+    Returns:
+        The lines falling outside every box. Returns *lines* unchanged when *boxes* is empty.
+    """
+    if not boxes or not lines:
+        return lines
+
+    kept: list[OcrLine] = []
+    for line in lines:
+        centre_x = (line.box[0] + line.box[2]) / 2.0
+        centre_y = line.centre_y
+        inside = any(box[0] <= centre_x <= box[2] and box[1] <= centre_y <= box[3] for box in boxes)
+        if not inside:
+            kept.append(line)
+    return kept

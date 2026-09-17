@@ -167,6 +167,10 @@ positives, which is why the option is off by default and labelled experimental i
   is derived from the document's filename and is sanitised for the same reason.
 - Identical images are written once and referenced many times, so a logo repeated across fifty
   slides produces one file.
+- A figure found by more than one detector is written once. A figure drawn partly as a raster
+  image and partly as vector rules is detected twice, the vector bound usually enclosing the
+  raster one together with the caption. Where two regions overlap substantially the larger is
+  kept. Content hashing cannot detect this, because the two crops differ.
 - Undersized and near-uniform images are skipped: bullets, rules and spacer graphics.
 - A per-document cap limits pathological files.
 - The folder is created only if an image is actually written, so documents without figures leave no
@@ -337,6 +341,13 @@ OCR is additive: it does not replace or degrade MarkItDown output.
 **Force mode** — every page is fully OCR'd regardless of text layer, with duplicate suppression
 against the extracted text. This exists for documents carrying a broken or corrupted text layer,
 where extraction technically succeeds but yields unusable output.
+
+Table recovery runs on a page's regions in every mode, including force. Whole-page recognition
+returns a table's contents as loose text, which loses the column structure that makes a table
+worth having, so the region pass still runs and the page pass is suppressed over the area the
+table occupies. Suppression is by position rather than by text, because the two passes recognise
+different images — the whole page and a crop of it — and differ in their output by a character
+here and there.
 
 For DOCX, PPTX, XLSX, EPub and HTML no coverage analysis is needed: MarkItDown already emits each
 embedded image as an image reference, so each is OCR'd and its result injected immediately after

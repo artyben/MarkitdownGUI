@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from markitdown_gui.engine import coverage
 from markitdown_gui.engine import estimate as estimate_mod
 from markitdown_gui.engine.converter import OcrOptions
 from markitdown_gui.engine.ocr import merge
@@ -200,3 +201,91 @@ def test_data_uri_stripping_preserves_alt_text() -> None:
     markdown = "![Chart](data:image/png;base64,aGVsbG8=)"
     stripped = merge.strip_data_uris(markdown)
     assert stripped == "![Chart](embedded-image)"
+
+
+# --- region planning --------------------------------------------------------------------------
+
+
+def test_a_figure_found_twice_is_exported_once() -> None:
+    """A raster figure enclosed by a vector cluster is one figure, not two.
+
+    This is the duplication seen in illustrated manuals: the same drawing is found as an image and
+    again as a cluster of vector primitives that also encloses its caption.
+    """
+    raster_box = (100.0, 100.0, 400.0, 350.0)
+    enclosing = (90.0, 90.0, 420.0, 400.0)
+
+    regions = coverage.plan_regions([raster_box], [enclosing])
+
+    assert len(regions) == 1
+    assert regions[0].box == enclosing, "The larger region is kept, because it holds the caption"
+    assert regions[0].kind == "diagram"
+
+
+def test_two_adjacent_figures_both_survive() -> None:
+    """Touching but distinct figures must not be merged into one."""
+    left = (50.0, 100.0, 280.0, 300.0)
+    right = (290.0, 100.0, 520.0, 300.0)
+
+    regions = coverage.plan_regions([left, right], [])
+
+    assert len(regions) == 2
+    assert {r.box for r in regions} == {left, right}
+
+
+def test_slightly_overlapping_figures_both_survive() -> None:
+    """A small overlap is two figures sharing a margin, not one figure found twice."""
+    first = (50.0, 100.0, 300.0, 300.0)
+    second = (280.0, 100.0, 530.0, 300.0)
+
+    regions = coverage.plan_regions([first, second], [])
+
+    assert len(regions) == 2
+
+
+def test_regions_are_numbered_within_their_kind() -> None:
+    figures = [(10.0, 10.0, 100.0, 100.0), (10.0, 200.0, 100.0, 300.0)]
+    diagrams = [(300.0, 10.0, 400.0, 100.0)]
+
+    regions = coverage.plan_regions(figures, diagrams)
+
+    assert [(r.kind, r.index) for r in regions] == [("fig", 1), ("fig", 2), ("diagram", 1)]
+
+
+def test_numbering_is_contiguous_after_a_duplicate_is_removed() -> None:
+    """Removing a duplicate must not leave a gap in the numbering of exported files."""
+    first = (10.0, 10.0, 200.0, 200.0)
+    second = (10.0, 300.0, 200.0, 500.0)
+    duplicate_of_first = (12.0, 12.0, 198.0, 198.0)
+
+    regions = coverage.plan_regions([first, second, duplicate_of_first], [])
+
+    assert [r.index for r in regions] == [1, 2]
+
+
+def test_an_image_region_is_preferred_over_an_identical_diagram_region() -> None:
+    """Where both detectors return the same box, the raster signal is the more reliable one."""
+    box = (100.0, 100.0, 400.0, 350.0)
+
+    regions = coverage.plan_regions([box], [box])
+
+    assert len(regions) == 1
+    assert regions[0].kind == "fig"
+
+
+def test_planning_without_diagrams_returns_the_image_regions_unchanged() -> None:
+    figures = [(10.0, 10.0, 100.0, 100.0), (200.0, 200.0, 400.0, 400.0)]
+
+    regions = coverage.plan_regions(figures, [])
+
+    assert [r.box for r in regions] == figures
+
+
+def test_degenerate_boxes_do_not_swallow_real_regions() -> None:
+    """A zero-area box overlaps nothing, and must not suppress a real figure."""
+    empty = (100.0, 100.0, 100.0, 100.0)
+    real = (100.0, 100.0, 400.0, 350.0)
+
+    regions = coverage.plan_regions([empty, real], [])
+
+    assert real in [r.box for r in regions]

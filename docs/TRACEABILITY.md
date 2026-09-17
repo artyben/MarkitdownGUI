@@ -9,16 +9,16 @@ from the suite, so a renamed or deleted test breaks the build rather than leavin
 requirement apparently verified by a test that no longer runs.
 `tools/build_release.py` regenerates it and fails if the committed copy is out of date.
 
-**Generated:** 16 September 2026
+**Generated:** 17 September 2026
 
 ## Summary
 
 | Measure | Count |
 |---|---|
-| Requirements | 29 |
-| Test cases in the suite | 164 |
-| Distinct test functions | 127 |
-| Test functions cited as evidence | 125 |
+| Requirements | 30 |
+| Test cases in the suite | 175 |
+| Distinct test functions | 138 |
+| Test functions cited as evidence | 136 |
 
 The case count exceeds the function count because some tests run once per input format.
 Tests not cited here verify behaviour at a finer grain than a requirement statement, or
@@ -44,8 +44,9 @@ requirement is broken.
 | F1.2 | Every failure is reported in terms the user can act on. | 8 |
 | F2.1 | Scanned documents, which carry no text, are converted to readable text. | 2 |
 | F2.2 | Recognition never degrades what extraction already produced. | 7 |
-| F2.3 | A table that exists only as an image becomes a Markdown table. | 5 |
+| F2.3 | A table that exists only as an image becomes a Markdown table. | 8 |
 | F3.1 | Document figures can be exported as image files alongside the Markdown. | 9 |
+| F3.4 | A figure found by more than one detector is exported once. | 8 |
 | F3.2 | An image name inside a document cannot influence where a file is written. | 3 |
 | F3.3 | Export produces no clutter when a document has no figures. | 9 |
 | F4.1 | The user is told what will happen before committing to a conversion. | 12 |
@@ -265,13 +266,16 @@ Where a page has a usable text layer, recognition is confined to the image regio
 
 ### F2.3 — A table that exists only as an image becomes a Markdown table.
 
-A table-structure model recovers the grid. A result is accepted as a table only when a sufficient proportion of its cells contain text, because the model imposes a grid on any image containing rectangular shapes and would otherwise report a diagram as a sparse table.
+A table-structure model recovers the grid. A result is accepted as a table only when a sufficient proportion of its cells contain text, because the model imposes a grid on any image containing rectangular shapes and would otherwise report a diagram as a sparse table. Table recovery runs on a page's regions whatever the recognition mode: whole-page recognition returns a table's contents as loose text, losing the column structure, so in force mode the region pass still runs and the page pass is suppressed over the table's area.
 
 **Implemented in:** `src/markitdown_gui/engine/ocr/tables.py`
 
 **Verified by:**
 
 - `tests/test_conversion.py::test_image_of_table_becomes_a_markdown_table`
+- `tests/test_conversion.py::test_auto_mode_recovers_the_same_table`
+- `tests/test_conversion.py::test_force_mode_still_recovers_a_table`
+- `tests/test_conversion.py::test_force_mode_does_not_repeat_the_table_as_loose_text`
 - `tests/test_estimate_and_merge.py::test_html_table_converts_to_markdown`
 - `tests/test_estimate_and_merge.py::test_sparse_grid_is_rejected_as_a_table`
 - `tests/test_estimate_and_merge.py::test_table_block_is_not_blockquoted`
@@ -294,6 +298,23 @@ Embedded images are written with their original bytes and format; figure regions
 - `tests/test_image_export.py::test_identical_images_are_written_once`
 - `tests/test_image_export.py::test_export_works_with_ocr_disabled`
 - `tests/test_image_export.py::test_scanned_page_export_does_not_duplicate_its_own_figure`
+
+### F3.4 — A figure found by more than one detector is exported once.
+
+A figure drawn partly as a raster image and partly as vector rules is detected twice, the vector bound usually enclosing the raster one together with the caption. Regions are planned before use: where two overlap substantially the larger is kept. Content hashing cannot detect this, because the two crops differ.
+
+**Implemented in:** `src/markitdown_gui/engine/coverage.py`
+
+**Verified by:**
+
+- `tests/test_estimate_and_merge.py::test_a_figure_found_twice_is_exported_once`
+- `tests/test_estimate_and_merge.py::test_two_adjacent_figures_both_survive`
+- `tests/test_estimate_and_merge.py::test_slightly_overlapping_figures_both_survive`
+- `tests/test_estimate_and_merge.py::test_regions_are_numbered_within_their_kind`
+- `tests/test_estimate_and_merge.py::test_numbering_is_contiguous_after_a_duplicate_is_removed`
+- `tests/test_estimate_and_merge.py::test_an_image_region_is_preferred_over_an_identical_diagram_region`
+- `tests/test_estimate_and_merge.py::test_planning_without_diagrams_returns_the_image_regions_unchanged`
+- `tests/test_estimate_and_merge.py::test_degenerate_boxes_do_not_swallow_real_regions`
 
 ### F3.2 — An image name inside a document cannot influence where a file is written.
 

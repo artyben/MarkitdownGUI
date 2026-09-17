@@ -107,6 +107,20 @@ def corpus(tmp_path_factory: pytest.TempPathFactory) -> Path:
         cv2.line(table, (x, 40), (x, 340), (0, 0, 0), 2)
     cv2.imwrite(str(root / "table_image.png"), table)
 
+    # --- scanned page whose content is a table, with no text layer ---
+    # Force mode recognises whole pages. Without region handling it returns a table's contents
+    # as loose text, so this fixture exists to hold that behaviour to account.
+    page = np.full((1100, 850, 3), 255, dtype=np.uint8)
+    page[300:720, 20:830] = cv2.resize(table, (810, 420))
+    cv2.putText(page, "QUARTERLY SUMMARY", (60, 150), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (0, 0, 0), 2)
+    scan_table = root / "_scan_table.png"
+    cv2.imwrite(str(scan_table), page)
+    pdf = FPDF(unit="pt", format=(612, 792))
+    pdf.add_page()
+    pdf.image(str(scan_table), x=0, y=0, w=612, h=792)
+    pdf.output(str(root / "scanned_table.pdf"))
+    scan_table.unlink()
+
     # --- PPTX with chart and embedded picture ---
     from pptx import Presentation  # noqa: PLC0415  (deferred: heavy fixture dependency)
     from pptx.chart.data import (  # noqa: PLC0415  (deferred: heavy fixture dependency)

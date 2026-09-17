@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from .errors import CorruptFileError, PasswordProtectedError
 from .safelog import get_logger
@@ -51,6 +51,17 @@ _MIN_DIAGRAM_SIDE = 72.0
 
 #: Maximum thickness, in PDF points, at which a full-width primitive is treated as a rule.
 _RULE_THICKNESS = 2.0
+
+#: Bounding box as ``(x0, top, x1, bottom)`` in PDF points.
+type Box = tuple[float, float, float, float]
+
+#: Where a region came from.
+type RegionKind = Literal["fig", "diagram"]
+
+#: Proportion of the smaller region that must be covered for two regions to be treated as the
+#: same figure. Set well below 1.0 because the raster and vector bounds of one figure rarely
+#: coincide exactly: the vector bound usually also encloses the caption and surrounding rules.
+REGION_OVERLAP = 0.7
 
 
 class Coverage(Enum):
@@ -87,6 +98,90 @@ class PageAnalysis:
     def needs_full_page_ocr(self) -> bool:
         """Return whether recognition should cover the whole page rather than its regions."""
         return self.coverage in (Coverage.NONE, Coverage.MIXED)
+
+
+@dataclass(frozen=True)
+class Region:
+    """An area of a page to be recognised, exported, or both."""
+
+    #: Bounding box as ``(x0, top, x1, bottom)`` in PDF points.
+    box: tuple[float, float, float, float]
+    #: Where the region came from: a raster image, or a cluster of vector primitives.
+    kind: RegionKind
+    #: 1-based position among regions of the same kind on the page, used for naming.
+    index: int
+
+
+def _area(box: tuple[float, float, float, float]) -> float:
+    """Return the area of a box in square points."""
+    return max(0.0, box[2] - box[0]) * max(0.0, box[3] - box[1])
+
+
+def _overlap_ratio(first: Box, second: Box) -> float:
+    """Return how much two boxes overlap, as a proportion of the smaller one.
+
+    Measuring against the smaller box rather than against their union detects the case that
+    matters here, where one region wholly contains another. Intersection over union would score
+    that case low whenever the sizes differ.
+
+    Args:
+        first: One box.
+        second: The other.
+
+    Returns:
+        A value from 0.0 to 1.0. Zero when either box is degenerate.
+    """
+    width = min(first[2], second[2]) - max(first[0], second[0])
+    height = min(first[3], second[3]) - max(first[1], second[1])
+    if width <= 0 or height <= 0:
+        return 0.0
+    smaller = min(_area(first), _area(second))
+    return (width * height) / smaller if smaller > 0 else 0.0
+
+
+def plan_regions(image_boxes: list[Box], diagram_boxes: list[Box]) -> list[Region]:
+    """Return the regions to process for a page, with overlapping duplicates removed.
+
+    A figure drawn partly as a raster image and partly as vector rules is found twice: once as
+    an image region and once as a diagram region, the second usually a superset of the first
+    because it also encloses the caption. Exporting both writes the same figure twice and
+    recognises its labels twice, which reaches the output as duplicated text. Content hashing
+    cannot detect this, because the two crops differ.
+
+    Where two regions overlap substantially the larger is kept, since it is the one that
+    includes the caption.
+
+    Args:
+        image_boxes: Raster image regions.
+        diagram_boxes: Vector diagram regions. Empty unless diagram detection is enabled.
+
+    Returns:
+        The regions to process, ordered image regions first, each numbered within its kind.
+    """
+    candidates: list[tuple[Box, RegionKind]] = [(box, "fig") for box in image_boxes]
+    candidates += [(box, "diagram") for box in diagram_boxes]
+
+    # Largest first, so that the region kept from an overlapping pair is the one enclosing the
+    # other. Ties keep image regions ahead of diagram regions, which are the less reliable signal.
+    order = sorted(
+        range(len(candidates)),
+        key=lambda i: (-_area(candidates[i][0]), candidates[i][1] != "fig", i),
+    )
+
+    kept: list[int] = []
+    for position in order:
+        box = candidates[position][0]
+        if any(_overlap_ratio(box, candidates[other][0]) >= REGION_OVERLAP for other in kept):
+            continue
+        kept.append(position)
+
+    counts: dict[RegionKind, int] = {"fig": 0, "diagram": 0}
+    regions: list[Region] = []
+    for position in sorted(kept):
+        box, kind = candidates[position]
+        counts[kind] += 1
+        regions.append(Region(box=box, kind=kind, index=counts[kind]))
+    return regions
 
 
 def _classify(char_count: int) -> Coverage:

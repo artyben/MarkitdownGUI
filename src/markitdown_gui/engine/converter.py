@@ -124,6 +124,18 @@ class _Recognisers:
     tables: TableRecogniser | None
 
 
+@dataclass(frozen=True)
+class _RegionOutcome:
+    """What one region of a page contributed to the output."""
+
+    #: Exported reference and recognised block, ready to append. Empty if the region yielded
+    #: neither.
+    markdown: str = ""
+    #: Whether a table was recovered from the region. The page's own recognised text is then
+    #: suppressed over the region's area, so the table is not also repeated as loose prose.
+    is_table: bool = False
+
+
 @dataclass
 class _PageContext:
     """State shared across the pages of one PDF conversion."""
@@ -426,44 +438,58 @@ class Converter:
             and analysis.coverage is Coverage.NONE
         )
 
-        regions = list(analysis.image_boxes)
-        diagram_start = len(regions)
-        if context.exporter is not None and self.images.export_diagrams:
-            regions += analysis.diagram_boxes
+        wanted_diagrams = context.exporter is not None and self.images.export_diagrams
+        regions = coverage_mod.plan_regions(
+            analysis.image_boxes,
+            analysis.diagram_boxes if wanted_diagrams else [],
+        )
 
         if not (full_page or export_page or regions):
             return ""
 
         page_image = raster.render_page(context.document, analysis.page_number - 1)
-        blocks: list[str] = []
-
-        if full_page and recognisers is not None:
-            block = self._full_page_block(page_image.array, analysis, recognisers, context.result)
-            if block:
-                blocks.append(block)
 
         # A scanned page is itself the figure. When the page is exported, its regions are
         # skipped: the page image already contains them, and the two renders differ slightly so
         # deduplication would not detect the overlap.
+        page_export = ""
         if export_page and context.exporter is not None:
             exported = context.exporter.export_array(
                 page_image.array, ImageOrigin(kind="page", page=analysis.page_number)
             )
             if exported is not None:
-                blocks.insert(0, exported.markdown())
+                page_export = exported.markdown()
                 regions = []
 
-        for position, box in enumerate(regions):
+        # Regions are processed before the page block so that any table recovered from a region
+        # can be suppressed from the page's own recognised text. Output order is unchanged.
+        region_pieces: list[str] = []
+        table_boxes: list[coverage_mod.Box] = []
+        for region in regions:
             cancellation.check()
-            is_diagram = position >= diagram_start
-            origin = ImageOrigin(
-                kind="diagram" if is_diagram else "fig",
-                page=analysis.page_number,
-                index=position - diagram_start + 1 if is_diagram else position + 1,
+            origin = ImageOrigin(kind=region.kind, page=analysis.page_number, index=region.index)
+            outcome = self._region_piece(
+                page_image, region.box, origin, context, full_page=full_page
             )
-            piece = self._region_piece(page_image, box, origin, context, full_page=full_page)
-            if piece:
-                blocks.append(piece)
+            if outcome.markdown:
+                region_pieces.append(outcome.markdown)
+            if outcome.is_table:
+                # Recognised line positions are in pixels of the rendered page; region bounds
+                # are in PDF points.
+                scale = page_image.scale
+                x0, top, x1, bottom = region.box
+                table_boxes.append((x0 * scale, top * scale, x1 * scale, bottom * scale))
+
+        blocks: list[str] = []
+        if full_page and recognisers is not None:
+            block = self._full_page_block(
+                page_image.array, analysis, recognisers, context.result, table_boxes
+            )
+            if block:
+                blocks.append(block)
+        if page_export:
+            blocks.insert(0, page_export)
+        blocks += region_pieces
 
         return "\n\n".join(blocks)
 
@@ -473,13 +499,25 @@ class Converter:
         analysis: PageAnalysis,
         recognisers: _Recognisers,
         result: ConversionResult,
+        table_boxes: list[coverage_mod.Box] | None = None,
     ) -> str:
         """Recognise a whole page and format the result.
+
+        Args:
+            array: Rendered page.
+            analysis: Coverage analysis for the page.
+            recognisers: Recognition components.
+            result: Result to annotate.
+            table_boxes: Areas of the page, in pixels, already recovered as tables from their
+                regions. Lines falling inside them are dropped, so that a table is not also
+                repeated as loose prose in the page block.
 
         Returns:
             The formatted block, or an empty string if nothing new was recognised.
         """
         lines = recognisers.engine.recognise(array)
+        if table_boxes:
+            lines = merge_mod.suppress_inside(lines, table_boxes)
         if analysis.text:
             lines = merge_mod.suppress_duplicates(lines, analysis.text)
         text = merge_mod.ocr_text_of(lines)
@@ -496,7 +534,7 @@ class Converter:
         context: _PageContext,
         *,
         full_page: bool,
-    ) -> str:
+    ) -> _RegionOutcome:
         """Export and recognise one region of a page.
 
         Args:
@@ -504,16 +542,17 @@ class Converter:
             box: Region as ``(x0, top, x1, bottom)`` in PDF points.
             origin: Identity of the region, used for naming and captioning.
             context: State shared across the document.
-            full_page: Whether the page is already covered by full-page recognition, in which
-                case the region is exported but not recognised again.
+            full_page: Whether the page is already covered by full-page recognition. The
+                region's prose is then already captured and is not recognised again, but a
+                table is still recovered: full-page recognition returns a table's contents as
+                loose text, which loses the column structure that makes it useful.
 
         Returns:
-            The exported reference and recognised block for the region, or an empty string if
-            the region yields neither.
+            What the region contributed.
         """
         region = raster.crop(page_image, box)
         if region.size == 0:
-            return ""
+            return _RegionOutcome()
 
         piece: list[str] = []
 
@@ -522,45 +561,62 @@ class Converter:
             if exported is not None:
                 piece.append(exported.markdown())
 
-        # Regions are recognised only where the page's own text is authoritative. On a page
-        # covered by full-page recognition the region's text has already been captured.
-        if context.recognisers is not None and not full_page:
+        is_table = False
+        if context.recognisers is not None:
             lines = context.recognisers.engine.recognise(region)
             if lines:
-                block = self._region_block(
-                    region, lines, context.recognisers, origin, context.result
-                )
+                block = self._region_table(region, context.recognisers, origin, context.result)
+                is_table = bool(block)
+                if not block and not full_page:
+                    block = self._region_prose(lines, origin)
                 if block:
                     piece.append(block)
                     context.result.figures_ocred += 1
 
-        return "\n\n".join(piece)
+        return _RegionOutcome(markdown="\n\n".join(piece), is_table=is_table)
 
-    def _region_block(
+    def _region_table(
         self,
         region: np.ndarray,
-        lines: list[OcrLine],
         recognisers: _Recognisers,
         origin: ImageOrigin,
         result: ConversionResult,
     ) -> str:
-        """Format a recognised region, as a table where one is detected.
+        """Recover a table from a region, if it holds one.
+
+        Args:
+            region: The cropped region.
+            recognisers: Recognition components.
+            origin: Identity of the region.
+            result: Result to annotate.
+
+        Returns:
+            The formatted table block, or an empty string when the region is not a table.
+        """
+        if recognisers.tables is None:
+            return ""
+        table_markdown = recognisers.tables.to_markdown(region)
+        if table_markdown is None:
+            return ""
+        result.tables_recognised += 1
+        return merge_mod.format_block(
+            table_markdown,
+            mark=self.ocr.mark,
+            page=origin.page,
+            figure=origin.index if origin.page is not None else None,
+            is_table=True,
+        )
+
+    def _region_prose(self, lines: list[OcrLine], origin: ImageOrigin) -> str:
+        """Format a region's recognised text.
+
+        Args:
+            lines: Lines recognised within the region.
+            origin: Identity of the region.
 
         Returns:
             The formatted block, or an empty string if the region yields no text.
         """
-        if recognisers.tables is not None:
-            table_markdown = recognisers.tables.to_markdown(region)
-            if table_markdown is not None:
-                result.tables_recognised += 1
-                return merge_mod.format_block(
-                    table_markdown,
-                    mark=self.ocr.mark,
-                    page=origin.page,
-                    figure=origin.index if origin.page is not None else None,
-                    is_table=True,
-                )
-
         text = merge_mod.ocr_text_of(lines)
         if not text:
             return ""
@@ -599,7 +655,10 @@ class Converter:
             lines = recognisers.engine.recognise(image)
             if lines:
                 result.figures_ocred = 1
-                block = self._region_block(image, lines, recognisers, ImageOrigin(), result)
+                origin = ImageOrigin()
+                block = self._region_table(image, recognisers, origin, result)
+                if not block:
+                    block = self._region_prose(lines, origin)
                 if block:
                     sections.append(block)
 
@@ -701,7 +760,9 @@ class Converter:
             if recognisers is not None and array.size:
                 lines = recognisers.engine.recognise(array)
                 if lines:
-                    block = self._region_block(array, lines, recognisers, origin, result)
+                    block = self._region_table(array, recognisers, origin, result)
+                    if not block:
+                        block = self._region_prose(lines, origin)
                     if block:
                         after[embedded.end] = block
                         result.figures_ocred += 1
