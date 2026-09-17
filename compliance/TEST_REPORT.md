@@ -7,7 +7,7 @@ Generated from an actual test run by `tools/generate_test_report.py`. The per-su
 
 ## Result: **ALL TESTS PASSED**
 
-`181 passed in 100.50s (0:01:40)`
+`213 passed in 97.57s (0:01:37)`
 
 The whole suite runs as a build gate. `tools/build_release.py` runs it before packaging and produces no installer if any test fails. Which test verifies which requirement is recorded in `../docs/TRACEABILITY.md`, generated from the same suite.
 
@@ -18,10 +18,11 @@ The whole suite runs as a build gate. `tools/build_release.py` runs it before pa
 | Requirement A3 — no logging of file details | 14 | PASS |
 | Conversion correctness | 31 | PASS |
 | Estimation, scanning and OCR merge logic | 38 | PASS |
-| Image export | 28 | PASS |
-| Interface behaviour | 10 | PASS |
+| Image export | 35 | PASS |
+| Interface behaviour | 13 | PASS |
+| Output prepared for a retrieval system | 22 | PASS |
 | Hostile and edge-case inputs | 28 | PASS |
-| **Total** | **181** | **PASS** |
+| **Total** | **213** | **PASS** |
 
 ---
 
@@ -59,15 +60,21 @@ Directory scanning correctly separating convertible from unsupported files with 
 
 ### Image export
 
-`tests/test_image_export.py` — 28 tests, all passing
+`tests/test_image_export.py` — 35 tests, all passing
 
 Covers the optional export of document figures as image files: filtering of undersized and near-uniform images, deduplication of repeated images, preservation of original bytes and format, references that resolve relative to the Markdown, and export working independently of OCR. Includes build-gating compliance checks that **no image is written outside the user's chosen output folder**, that a crafted Office file whose image part is named `../../../evil.png` cannot escape the sidecar folder, and that exported image names and paths never reach a log.
 
 ### Interface behaviour
 
-`tests/test_gui.py` — 10 tests, all passing
+`tests/test_gui.py` — 13 tests, all passing
 
 Drives the real window without a user: scanning a folder lists convertible and skipped files with a reason for each; conversion locks every registered control and releases them afterwards; a failing file is reported without stopping the batch; cancelling keeps files already converted; the batch progress bar appears only for multiple files; sub-options follow the option they depend on; and settings persist across sessions. The suite drives a shared Tk root and does not skip when a window cannot be created, so a genuine fault cannot be reported as an absent display.
+
+### Output prepared for a retrieval system
+
+`tests/test_output_shaping.py` — 22 tests, all passing
+
+Covers the settings that shape output for a downstream AI system: page markers, heading inference from section numbering, a provenance block, and dividing a long document or combining several short ones to suit an upload limit. Two of these assert that the document's own words are unchanged, since marking and inference must add structure without altering content.
 
 ### Hostile and edge-case inputs
 

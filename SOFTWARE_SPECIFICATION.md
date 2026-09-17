@@ -116,7 +116,7 @@ interface:
 | Mode | Behaviour |
 |---|---|
 | Replace with a placeholder *(default)* | Payloads are read, so they can be recognised, then dropped, leaving a short marker. Smallest output. |
-| Keep inline in the Markdown | Base64 payloads remain in the `.md`. Faithful but large: a deck of screenshots can reach tens of MB. |
+| Keep inline in the Markdown | Image data remains in the `.md`. Faithful but large: a deck of screenshots can reach tens of MB. A PDF's figures are areas of a page rather than embedded data, so they are cropped and carried in the same way. |
 | Export to a folder alongside | Images are written to `<name>_images/` beside the Markdown and referenced from it. |
 
 Two sub-options apply to export only, both off by default:
@@ -171,6 +171,18 @@ positives, which is why the option is off by default and labelled experimental i
   image and partly as vector rules is detected twice, the vector bound usually enclosing the
   raster one together with the caption. Where two regions overlap substantially the larger is
   kept. Content hashing cannot detect this, because the two crops differ.
+- **A candidate that is not a figure is rejected.** Vector clustering finds shapes, and a page's
+  prose and its tables are surrounded by shapes too. A candidate coinciding with a table already
+  extracted from the text layer is dropped, since the table has been captured exactly rather than
+  by recognition; and a candidate whose area is largely covered by the page's own words is prose
+  rather than a figure. Measured against real engineering documents, flowcharts and line drawings
+  sit between 0% and 16% text coverage, tables between 15% and 41%, and a two-column block of body
+  text reached 53%.
+- **A caption found on the figure is appended to its filename**, so that
+  `p003-fig01-1-13-hand-rule.png` can be recognised in a folder and named in a request to another
+  tool. The generated part of the name carries the identity and owes nothing to the document, and
+  the caption is reduced to lowercase letters and digits and can only ever be a suffix, so a
+  crafted caption cannot change where a file is written.
 - Undersized and near-uniform images are skipped: bullets, rules and spacer graphics.
 - A per-document cap limits pathological files.
 - The folder is created only if an image is actually written, so documents without figures leave no
@@ -416,6 +428,32 @@ export (§2.5) does so without inference.
 
 ---
 
+### 4.4 Preparing output for a retrieval system
+
+A converted document is one Markdown file, which suits a reader. The system it is destined for may
+accept only a few files at a time, may not read a folder, and divides what it is given by position
+rather than by section. Four settings shape the same conversion to suit it. Each is off by
+default, so output is unchanged unless asked for.
+
+| Setting | What it does | Why |
+|---|---|---|
+| Mark page numbers | Writes `<!-- page 12 -->` where each page begins | A passage recovered from a long document can otherwise not be traced back to a page, which is the first thing a reader asks for. The marker is invisible wherever the Markdown is rendered and adds no words. |
+| Infer headings from numbered sections | Promotes `5.3.12.1 Use.` to a heading at a matching depth | PDF records no headings, so converted PDFs are flat and are divided by position. Most technical documents number their sections in the body text, and that numbering survives conversion. |
+| Record source and settings at the top | Opens the file with a block naming the source document, its page count and the settings used | A passage lifted out by a retrieval system arrives without context. This gives it something to carry, and tells a reader which parts to treat as recognised. |
+| Split into parts | Divides a long document at page boundaries and writes an index | An upload limit is a property of the receiving system, not of the document. Splitting presents the same conversion in a shape it will accept. |
+
+Heading inference is the only one of these that infers anything. It adds heading markers and no
+words: no word is added, removed or reordered, and a test holds that to account. It is
+nevertheless inference, because a line may be numbered without being a heading, which is why it is
+offered as a choice rather than applied by default.
+
+Several short documents can also be combined into one file, each under a heading naming its
+source, for the same reason.
+
+Verified by nineteen tests; see requirements F6.1 to F6.5 in `docs/TRACEABILITY.md`.
+
+---
+
 ## 5. Architecture
 
 Three layers with a one-way dependency: GUI → Engine → Libraries. The engine has no knowledge of
@@ -429,6 +467,9 @@ markitdown_gui/
 │   ├── registry.py             # A1 — builds the pruned converter set
 │   ├── converter.py            # Orchestration; convert_file(path) -> ConversionResult
 │   ├── coverage.py             # Per-page text-layer coverage analysis
+│   ├── pagetext.py             # Page text with its ruled tables preserved
+│   ├── headings.py             # Heading inference from section numbering
+│   ├── assembly.py             # Splitting and merging for upload limits
 │   ├── images.py               # Image export; the only module that writes image data
 │   ├── estimate.py             # Folder scan and duration estimation
 │   ├── ocr/
@@ -895,6 +936,11 @@ confirmed. This is the primary deployment risk; see §10.1.
 - Visio (`.vsdx`) is not supported in any form.
 - Complex PDF layouts — multi-column text, nested tables — convert imperfectly. This is inherent to
   text-layer extraction.
+- Tables that are not ruled are not recovered from the text layer, because detecting them by column
+  alignment shreds prose into columns (§4.1.1). They are recovered by recognition instead, where
+  the result is marked as recognised.
+- PDFs carry no heading information. Heading structure can be inferred from section numbering
+  (§4.4) where a document numbers its sections, but a document that does not will convert flat.
 - OCR accuracy varies with scan quality. Poor scans produce errors; marking (§4.2) exists so these
   are identifiable.
 - OCR is slow, at roughly 0.5 to 2 seconds per page per core. A 500-page scanned PDF takes several

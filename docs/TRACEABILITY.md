@@ -15,10 +15,10 @@ requirement apparently verified by a test that no longer runs.
 
 | Measure | Count |
 |---|---|
-| Requirements | 31 |
-| Test cases in the suite | 181 |
-| Distinct test functions | 144 |
-| Test functions cited as evidence | 142 |
+| Requirements | 36 |
+| Test cases in the suite | 213 |
+| Distinct test functions | 176 |
+| Test functions cited as evidence | 171 |
 
 The case count exceeds the function count because some tests run once per input format.
 Tests not cited here verify behaviour at a finer grain than a requirement statement, or
@@ -48,8 +48,13 @@ requirement is broken.
 | F2.4 | A table ruled in a PDF's own content is converted to a Markdown table, and the result does not depend on any other setting. | 6 |
 | F3.1 | Document figures can be exported as image files alongside the Markdown. | 9 |
 | F3.4 | A figure found by more than one detector is exported once. | 8 |
-| F3.2 | An image name inside a document cannot influence where a file is written. | 3 |
+| F3.2 | An image name inside a document cannot influence where a file is written. | 10 |
 | F3.3 | Export produces no clutter when a document has no figures. | 9 |
+| F6.1 | A passage can be traced back to the page it came from. | 3 |
+| F6.2 | A document's own section numbering can be used to give it heading structure. | 7 |
+| F6.3 | A converted document can carry its own provenance. | 2 |
+| F6.4 | A long document can be divided, and several short ones combined, to suit an upload limit. | 7 |
+| F6.5 | Every ingestion setting is reachable, persistent and locked during a run. | 3 |
 | F4.1 | The user is told what will happen before committing to a conversion. | 12 |
 | F4.2 | The interface cannot be changed while a conversion is running. | 1 |
 | F4.3 | Progress is reported, and a conversion can be stopped without losing work. | 6 |
@@ -334,7 +339,7 @@ A figure drawn partly as a raster image and partly as vector rules is detected t
 
 ### F3.2 — An image name inside a document cannot influence where a file is written.
 
-Output filenames are generated from the page and figure index. They are never derived from names inside the document. The sidecar folder name does derive from the source filename and is sanitised to a single path component.
+Output filenames are generated from the page and figure index. The generated part carries the identity and owes nothing to the document's content. A caption read from the figure may be appended to make the name meaningful, but it is reduced to lowercase letters and digits first and can only ever be a suffix, so a crafted caption cannot change where a file is written. The sidecar folder name does derive from the source filename and is sanitised to a single path component.
 
 **Implemented in:** `src/markitdown_gui/engine/images.py`
 
@@ -343,6 +348,13 @@ Output filenames are generated from the page and figure index. They are never de
 - `tests/test_image_export.py::test_sidecar_name_cannot_escape_the_output_folder`
 - `tests/test_image_export.py::test_malicious_image_name_cannot_escape`
 - `tests/test_image_export.py::test_docx_with_traversal_image_part_stays_contained`
+- `tests/test_image_export.py::test_a_crafted_caption_cannot_escape_the_folder`
+- `tests/test_image_export.py::test_a_caption_never_replaces_the_generated_name`
+- `tests/test_image_export.py::test_a_caption_makes_the_filename_meaningful`
+- `tests/test_image_export.py::test_an_unusable_caption_leaves_the_generated_name_alone`
+- `tests/test_image_export.py::test_a_long_caption_is_truncated`
+- `tests/test_image_export.py::test_a_caption_is_found_on_a_figure`
+- `tests/test_image_export.py::test_text_without_a_caption_yields_none`
 
 ### F3.3 — Export produces no clutter when a document has no figures.
 
@@ -361,6 +373,77 @@ The sidecar folder is created on first write and removed if nothing was written 
 - `tests/test_image_export.py::test_placeholder_mode_writes_nothing`
 - `tests/test_conversion.py::test_data_uris_are_stripped_by_default`
 - `tests/test_conversion.py::test_inline_mode_retains_payloads`
+
+## Preparing output for a retrieval system
+
+A converted document is one file, which suits a reader. The system it is destined for may accept only a few files at a time, may not read a folder, and divides what it is given by position rather than by section. These settings shape the same conversion to suit it. Each is off by default, so output is unchanged unless asked for.
+
+### F6.1 — A passage can be traced back to the page it came from.
+
+Each page is marked with a comment giving its number. An HTML comment is invisible wherever the Markdown is rendered but present in the text a retrieval system indexes, and adds no words to the document.
+
+**Implemented in:** `src/markitdown_gui/engine/ocr/merge.py`
+
+**Verified by:**
+
+- `tests/test_output_shaping.py::test_page_anchors_are_added_when_asked`
+- `tests/test_output_shaping.py::test_page_anchors_are_absent_by_default`
+- `tests/test_output_shaping.py::test_page_anchors_add_no_words`
+
+### F6.2 — A document's own section numbering can be used to give it heading structure.
+
+PDF records no headings, so converted PDFs are flat and a retrieval system divides them by position. Technical documents number their sections in the body text, and that numbering survives conversion, so numbered lines can be promoted to headings at a depth matching the numbering. This adds heading markers and no words, which a test holds to account. It is nonetheless inference, so it is off by default.
+
+**Implemented in:** `src/markitdown_gui/engine/headings.py`
+
+**Verified by:**
+
+- `tests/test_output_shaping.py::test_numbered_sections_become_headings`
+- `tests/test_output_shaping.py::test_heading_depth_follows_the_numbering`
+- `tests/test_output_shaping.py::test_a_measurement_is_not_a_heading`
+- `tests/test_output_shaping.py::test_a_single_number_is_not_a_heading`
+- `tests/test_output_shaping.py::test_a_long_numbered_line_is_not_a_heading`
+- `tests/test_output_shaping.py::test_table_rows_and_quotes_are_left_alone`
+- `tests/test_output_shaping.py::test_inferring_headings_adds_no_words`
+
+### F6.3 — A converted document can carry its own provenance.
+
+The document opens with a block recording the source filename, page count and the settings it was converted under, so that a passage lifted out of it arrives with the context a reader needs to judge it.
+
+**Implemented in:** `src/markitdown_gui/engine/converter.py`
+
+**Verified by:**
+
+- `tests/test_output_shaping.py::test_front_matter_records_the_source_and_settings`
+- `tests/test_output_shaping.py::test_front_matter_is_absent_by_default`
+
+### F6.4 — A long document can be divided, and several short ones combined, to suit an upload limit.
+
+Division is at page boundaries, using the page markers, and writes an index listing the parts. Combination places each document under a heading naming its source, so a passage can still be attributed. Nothing is discarded by either operation.
+
+**Implemented in:** `src/markitdown_gui/engine/assembly.py`
+
+**Verified by:**
+
+- `tests/test_output_shaping.py::test_splitting_divides_at_page_boundaries`
+- `tests/test_output_shaping.py::test_splitting_loses_no_content`
+- `tests/test_output_shaping.py::test_a_document_without_anchors_is_not_split`
+- `tests/test_output_shaping.py::test_written_parts_carry_an_index`
+- `tests/test_output_shaping.py::test_split_parts_are_written_only_inside_the_output_folder`
+- `tests/test_output_shaping.py::test_merging_keeps_every_document_under_its_own_heading`
+- `tests/test_output_shaping.py::test_merging_nothing_yields_nothing`
+
+### F6.5 — Every ingestion setting is reachable, persistent and locked during a run.
+
+Each is a control in the interface, saved with the other preferences and registered with the state machine that locks the interface while a conversion runs.
+
+**Implemented in:** `src/markitdown_gui/gui/controls.py`, `src/markitdown_gui/gui/settings.py`, `src/markitdown_gui/gui/worker.py`
+
+**Verified by:**
+
+- `tests/test_gui.py::test_ingestion_options_are_persisted`
+- `tests/test_gui.py::test_ingestion_options_reach_the_engine`
+- `tests/test_gui.py::test_ingestion_options_lock_during_conversion`
 
 ## Interface
 

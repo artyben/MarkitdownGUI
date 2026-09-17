@@ -86,6 +86,14 @@ SECTIONS = {
         "suite drives a shared Tk root and does not skip when a window cannot be created, so a "
         "genuine fault cannot be reported as an absent display.",
     ),
+    "test_output_shaping.py": (
+        "Output prepared for a retrieval system",
+        "Covers the settings that shape output for a downstream AI system: page markers, "
+        "heading inference from section numbering, a provenance block, and dividing a long "
+        "document or combining several short ones to suit an upload limit. Two of these assert "
+        "that the document's own words are unchanged, since marking and inference must add "
+        "structure without altering content.",
+    ),
     "test_stress.py": (
         "Hostile and edge-case inputs",
         "Large documents (120 pages), 50-sheet workbooks, password-protected PDFs, seven classes "

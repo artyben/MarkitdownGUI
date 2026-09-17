@@ -64,6 +64,12 @@ type RegionKind = Literal["fig", "diagram"]
 #: coincide exactly: the vector bound usually also encloses the caption and surrounding rules.
 REGION_OVERLAP = 0.7
 
+#: Proportion of a candidate figure's area that may be covered by the page's own words before it
+#: is judged to be prose rather than a figure. Measured against real engineering documents:
+#: flowcharts and line drawings sit between 0.0 and 0.16, tables between 0.15 and 0.41, and a
+#: two-column block of body text reached 0.53.
+MAX_DIAGRAM_TEXT_DENSITY = 0.45
+
 
 class Coverage(Enum):
     """How much usable text a page's own text layer provides."""
@@ -94,6 +100,8 @@ class PageAnalysis:
     text: str = ""
     #: Regions that appear to be vector diagrams. Populated only when requested.
     diagram_boxes: list[tuple[float, float, float, float]] = field(default_factory=list)
+    #: Bounds of tables extracted from the page's own text layer.
+    table_boxes: list[tuple[float, float, float, float]] = field(default_factory=list)
 
     @property
     def needs_full_page_ocr(self) -> bool:
@@ -317,6 +325,57 @@ def diagram_boxes(page: Page) -> list[tuple[float, float, float, float]]:
     return regions
 
 
+def text_density(page: Page, box: Box) -> float:
+    """Return the proportion of a region's area covered by the page's own words.
+
+    Args:
+        page: Page the region belongs to.
+        box: Region as ``(x0, top, x1, bottom)`` in PDF points.
+
+    Returns:
+        A value from 0.0 to 1.0. Zero if the region is degenerate or the words cannot be read.
+    """
+    x0, top, x1, bottom = box
+    area = _area(box)
+    if area <= 0:
+        return 0.0
+    try:
+        words = page.extract_words()
+    except (AttributeError, TypeError, ValueError):
+        return 0.0
+
+    covered = 0.0
+    for word in words:
+        left = max(x0, float(word["x0"]))
+        right = min(x1, float(word["x1"]))
+        upper = max(top, float(word["top"]))
+        lower = min(bottom, float(word["bottom"]))
+        if right > left and lower > upper:
+            covered += (right - left) * (lower - upper)
+    return min(1.0, covered / area)
+
+
+def _keep_diagram(page: Page, box: Box, table_boxes: list[Box]) -> bool:
+    """Return whether a detected diagram region is worth keeping.
+
+    Vector clustering finds shapes, and a page's prose and its tables are surrounded by shapes
+    too: column rules, cell borders, the box drawn round a warning. Two filters remove what is
+    not a figure.
+
+    Args:
+        page: Page the region belongs to.
+        box: Candidate region.
+        table_boxes: Bounds of tables already extracted from the page's text layer.
+
+    Returns:
+        True if the region should be treated as a figure.
+    """
+    if any(_overlap_ratio(box, table) >= REGION_OVERLAP for table in table_boxes):
+        # Already extracted as a table, where the text is exact rather than recognised.
+        return False
+    return text_density(page, box) < MAX_DIAGRAM_TEXT_DENSITY
+
+
 def analyse_pdf(
     path: Path, *, detect_diagrams: bool = False, extract_tables: bool = True
 ) -> list[PageAnalysis]:
@@ -357,16 +416,29 @@ def analyse_pdf(
     with pdf_context as pdf:
         for index, page in enumerate(pdf.pages):
             try:
-                text = pagetext.extract(page) if extract_tables else (page.extract_text() or "")
-                char_count = len(text.strip())
+                if extract_tables:
+                    content = pagetext.extract(page)
+                else:
+                    content = pagetext.PageContent(text=(page.extract_text() or ""))
+                char_count = len(content.text.strip())
+                diagrams = (
+                    [
+                        box
+                        for box in diagram_boxes(page)
+                        if _keep_diagram(page, box, content.table_boxes)
+                    ]
+                    if detect_diagrams
+                    else []
+                )
                 analyses.append(
                     PageAnalysis(
                         page_number=index + 1,
                         char_count=char_count,
                         coverage=_classify(char_count),
                         image_boxes=_image_boxes(page),
-                        text=text.strip(),
-                        diagram_boxes=diagram_boxes(page) if detect_diagrams else [],
+                        text=content.text.strip(),
+                        diagram_boxes=diagrams,
+                        table_boxes=content.table_boxes,
                     )
                 )
             except Exception:  # noqa: BLE001  (contained: one page must not fail the document)

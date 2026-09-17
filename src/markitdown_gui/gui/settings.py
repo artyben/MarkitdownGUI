@@ -55,6 +55,14 @@ class Settings:
     export_pages: bool = False
     #: Whether vector diagrams are detected and exported.
     export_diagrams: bool = False
+    #: Whether each page is marked with its number, so a passage can be traced back to a page.
+    page_anchors: bool = False
+    #: Whether numbered section lines are promoted to headings.
+    infer_headings: bool = False
+    #: Whether the output opens with a block recording its source and settings.
+    front_matter: bool = False
+    #: Pages per part when a long document is split for upload. Zero writes a single file.
+    split_pages: int = 0
     #: Policy for an output file that already exists.
     collision: str = "rename"
     #: Whether folders are searched recursively.

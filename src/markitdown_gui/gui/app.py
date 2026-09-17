@@ -41,7 +41,7 @@ from .progress import ProgressPanel
 from .queue_panel import QueueCallbacks, QueuePanel
 from .settings import Settings
 from .state import StateMachine, UiState
-from .worker import ConversionWorker
+from .worker import ConversionJob, ConversionWorker
 
 #: Interval, in milliseconds, at which the interface drains the worker's event queue.
 _POLL_INTERVAL_MS = 80
@@ -276,10 +276,13 @@ class App(ttk.Frame):
         self.progress.begin_batch(len(files))
         self.worker.start(
             self.items,
-            Path(output_dir),
-            self.controls.ocr_options(),
-            self.controls.image_options(),
-            self.controls.collision_policy(),
+            ConversionJob(
+                output_dir=Path(output_dir),
+                ocr=self.controls.ocr_options(),
+                images=self.controls.image_options(),
+                output=self.controls.output_options(),
+                collision=self.controls.collision_policy(),
+            ),
         )
 
     def _request_cancel(self) -> None:

@@ -19,6 +19,7 @@ Verified by ``tests/test_image_export.py``.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import re
@@ -112,6 +113,10 @@ class ImageOrigin:
     index: int = 1
     #: Caption for the Markdown reference. Generated from the other fields if omitted.
     caption: str | None = None
+    #: Text found on the figure itself, appended to the generated filename so that a folder of
+    #: figures can be browsed and a figure can be named in a request to another tool. Document
+    #: content, and therefore sanitised; it never replaces the generated part of the name.
+    label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -250,14 +255,25 @@ class ImageExporter:
             self.stats.folder = self._folder
 
     @staticmethod
-    def _name(kind: str, page: int | None, index: int, extension: str) -> str:
-        """Build a generated filename. Never influenced by document content."""
+    def _name(
+        kind: str, page: int | None, index: int, extension: str, label: str | None = None
+    ) -> str:
+        """Build a filename.
+
+        The generated part carries the identity: it is unique within the document and owes
+        nothing to the document's content. A label read from the figure may be appended to make
+        the name meaningful, but it is slugified first and can only ever be a suffix, so a
+        crafted caption cannot change where the file is written.
+        """
         if kind == "page" and page is not None:
             stem = f"p{page:03d}-page"
         elif page is not None:
             stem = f"p{page:03d}-{kind}{index:02d}"
         else:
             stem = f"{kind}{index:03d}"
+        suffix = slugify(label) if label else ""
+        if suffix:
+            stem = f"{stem}-{suffix}"
         return f"{stem}{extension}"
 
     def _reference(self, filename: str) -> str:
@@ -336,7 +352,7 @@ class ImageExporter:
             self.stats.skipped += 1
             return None
 
-        filename = self._name(origin.kind, origin.page, origin.index, ".png")
+        filename = self._name(origin.kind, origin.page, origin.index, ".png", origin.label)
         return self._store(data, filename, self._caption_for(origin))
 
     def export_bytes(
@@ -368,7 +384,9 @@ class ImageExporter:
             self.stats.skipped += 1
             return None
 
-        filename = self._name(origin.kind, origin.page, origin.index, _extension_for(mime, data))
+        filename = self._name(
+            origin.kind, origin.page, origin.index, _extension_for(mime, data), origin.label
+        )
         return self._store(data, filename, self._caption_for(origin))
 
     @staticmethod
@@ -402,3 +420,62 @@ class ImageExporter:
         if self.stats.capped:
             text += f", capped at {MAX_IMAGES_PER_DOCUMENT}"
         return text
+
+
+#: Longest slug appended to a generated filename. Long enough to be recognisable, short enough
+#: that the full path stays well inside the platform's limit.
+MAX_SLUG_LENGTH = 40
+
+_SLUG_STRIP = re.compile(r"[^a-z0-9]+")
+
+
+def slugify(text: str) -> str:
+    """Reduce document text to a short, safe filename fragment.
+
+    Everything that is not a lowercase letter or digit becomes a hyphen, which removes path
+    separators, drive letters, reserved characters and leading dots in one step rather than
+    enumerating them. The result can only ever be a single path component.
+
+    Args:
+        text: Text read from the document.
+
+    Returns:
+        A slug of at most :data:`MAX_SLUG_LENGTH` characters, or an empty string if nothing
+        usable remains.
+    """
+    slug = _SLUG_STRIP.sub("-", text.lower()).strip("-")
+    if len(slug) > MAX_SLUG_LENGTH:
+        slug = slug[:MAX_SLUG_LENGTH].rstrip("-")
+    return slug
+
+
+def inline_reference(array: np.ndarray, origin: ImageOrigin) -> str | None:
+    """Encode a rendered region as a Markdown image reference carrying its own data.
+
+    Used for the inline image mode on PDFs, whose figures are not embedded as data in the
+    document and so have nothing to leave in place: they are areas of a page, and reach the
+    output only if the converter puts them there.
+
+    Args:
+        array: RGB image array of the region.
+        origin: Where the region came from, used for the alt text.
+
+    Returns:
+        A Markdown image reference with an embedded data URI, or None if the region is not
+        worth carrying or cannot be encoded.
+    """
+    if not is_worth_exporting(array):
+        return None
+
+    from PIL import Image  # noqa: PLC0415  (deferred: heavy optional dependency)
+
+    try:
+        buffer = io.BytesIO()
+        Image.fromarray(array).save(buffer, format="PNG", optimize=True)
+        payload = base64.b64encode(buffer.getvalue()).decode("ascii")
+    except (OSError, ValueError):
+        _log.warning("An image region could not be encoded")
+        return None
+
+    caption = origin.caption or _caption(origin.kind, origin.page, origin.index)
+    return f"![{caption}](data:image/png;base64,{payload})"

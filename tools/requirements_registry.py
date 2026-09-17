@@ -47,6 +47,7 @@ CONV = "tests/test_conversion.py"
 EST = "tests/test_estimate_and_merge.py"
 IMG = "tests/test_image_export.py"
 GUI = "tests/test_gui.py"
+SHAPE = "tests/test_output_shaping.py"
 STRESS = "tests/test_stress.py"
 
 
@@ -444,15 +445,26 @@ CONVERSION = RequirementGroup(
             id="F3.2",
             statement=("An image name inside a document cannot influence where a file is written."),
             mechanism=(
-                "Output filenames are generated from the page and figure index. They are never "
-                "derived from names inside the document. The sidecar folder name does derive "
-                "from the source filename and is sanitised to a single path component."
+                "Output filenames are generated from the page and figure index. The generated "
+                "part carries the identity and owes nothing to the document's content. A "
+                "caption read from the figure may be appended to make the name meaningful, but "
+                "it is reduced to lowercase letters and digits first and can only ever be a "
+                "suffix, so a crafted caption cannot change where a file is written. The "
+                "sidecar folder name does derive from the source filename and is sanitised to "
+                "a single path component."
             ),
             implemented_by=("src/markitdown_gui/engine/images.py",),
             verified_by=(
                 f"{IMG}::test_sidecar_name_cannot_escape_the_output_folder",
                 f"{IMG}::test_malicious_image_name_cannot_escape",
                 f"{IMG}::test_docx_with_traversal_image_part_stays_contained",
+                f"{IMG}::test_a_crafted_caption_cannot_escape_the_folder",
+                f"{IMG}::test_a_caption_never_replaces_the_generated_name",
+                f"{IMG}::test_a_caption_makes_the_filename_meaningful",
+                f"{IMG}::test_an_unusable_caption_leaves_the_generated_name_alone",
+                f"{IMG}::test_a_long_caption_is_truncated",
+                f"{IMG}::test_a_caption_is_found_on_a_figure",
+                f"{IMG}::test_text_without_a_caption_yields_none",
             ),
         ),
         Requirement(
@@ -473,6 +485,114 @@ CONVERSION = RequirementGroup(
                 f"{IMG}::test_placeholder_mode_writes_nothing",
                 f"{CONV}::test_data_uris_are_stripped_by_default",
                 f"{CONV}::test_inline_mode_retains_payloads",
+            ),
+        ),
+    ],
+)
+
+
+INGESTION = RequirementGroup(
+    title="Preparing output for a retrieval system",
+    summary=(
+        "A converted document is one file, which suits a reader. The system it is destined for "
+        "may accept only a few files at a time, may not read a folder, and divides what it is "
+        "given by position rather than by section. These settings shape the same conversion to "
+        "suit it. Each is off by default, so output is unchanged unless asked for."
+    ),
+    requirements=[
+        Requirement(
+            id="F6.1",
+            statement="A passage can be traced back to the page it came from.",
+            mechanism=(
+                "Each page is marked with a comment giving its number. An HTML comment is "
+                "invisible wherever the Markdown is rendered but present in the text a "
+                "retrieval system indexes, and adds no words to the document."
+            ),
+            implemented_by=("src/markitdown_gui/engine/ocr/merge.py",),
+            verified_by=(
+                f"{SHAPE}::test_page_anchors_are_added_when_asked",
+                f"{SHAPE}::test_page_anchors_are_absent_by_default",
+                f"{SHAPE}::test_page_anchors_add_no_words",
+            ),
+        ),
+        Requirement(
+            id="F6.2",
+            statement=(
+                "A document's own section numbering can be used to give it heading structure."
+            ),
+            mechanism=(
+                "PDF records no headings, so converted PDFs are flat and a retrieval system "
+                "divides them by position. Technical documents number their sections in the "
+                "body text, and that numbering survives conversion, so numbered lines can be "
+                "promoted to headings at a depth matching the numbering. This adds heading "
+                "markers and no words, which a test holds to account. It is nonetheless "
+                "inference, so it is off by default."
+            ),
+            implemented_by=("src/markitdown_gui/engine/headings.py",),
+            verified_by=(
+                f"{SHAPE}::test_numbered_sections_become_headings",
+                f"{SHAPE}::test_heading_depth_follows_the_numbering",
+                f"{SHAPE}::test_a_measurement_is_not_a_heading",
+                f"{SHAPE}::test_a_single_number_is_not_a_heading",
+                f"{SHAPE}::test_a_long_numbered_line_is_not_a_heading",
+                f"{SHAPE}::test_table_rows_and_quotes_are_left_alone",
+                f"{SHAPE}::test_inferring_headings_adds_no_words",
+            ),
+        ),
+        Requirement(
+            id="F6.3",
+            statement="A converted document can carry its own provenance.",
+            mechanism=(
+                "The document opens with a block recording the source filename, page count and "
+                "the settings it was converted under, so that a passage lifted out of it "
+                "arrives with the context a reader needs to judge it."
+            ),
+            implemented_by=("src/markitdown_gui/engine/converter.py",),
+            verified_by=(
+                f"{SHAPE}::test_front_matter_records_the_source_and_settings",
+                f"{SHAPE}::test_front_matter_is_absent_by_default",
+            ),
+        ),
+        Requirement(
+            id="F6.4",
+            statement=(
+                "A long document can be divided, and several short ones combined, to suit an "
+                "upload limit."
+            ),
+            mechanism=(
+                "Division is at page boundaries, using the page markers, and writes an index "
+                "listing the parts. Combination places each document under a heading naming "
+                "its source, so a passage can still be attributed. Nothing is discarded by "
+                "either operation."
+            ),
+            implemented_by=("src/markitdown_gui/engine/assembly.py",),
+            verified_by=(
+                f"{SHAPE}::test_splitting_divides_at_page_boundaries",
+                f"{SHAPE}::test_splitting_loses_no_content",
+                f"{SHAPE}::test_a_document_without_anchors_is_not_split",
+                f"{SHAPE}::test_written_parts_carry_an_index",
+                f"{SHAPE}::test_split_parts_are_written_only_inside_the_output_folder",
+                f"{SHAPE}::test_merging_keeps_every_document_under_its_own_heading",
+                f"{SHAPE}::test_merging_nothing_yields_nothing",
+            ),
+        ),
+        Requirement(
+            id="F6.5",
+            statement="Every ingestion setting is reachable, persistent and locked during a run.",
+            mechanism=(
+                "Each is a control in the interface, saved with the other preferences and "
+                "registered with the state machine that locks the interface while a conversion "
+                "runs."
+            ),
+            implemented_by=(
+                "src/markitdown_gui/gui/controls.py",
+                "src/markitdown_gui/gui/settings.py",
+                "src/markitdown_gui/gui/worker.py",
+            ),
+            verified_by=(
+                f"{GUI}::test_ingestion_options_are_persisted",
+                f"{GUI}::test_ingestion_options_reach_the_engine",
+                f"{GUI}::test_ingestion_options_lock_during_conversion",
             ),
         ),
     ],
@@ -656,6 +776,7 @@ ROBUSTNESS = RequirementGroup(
 GROUPS: tuple[RequirementGroup, ...] = (
     OPERATING_CONSTRAINTS,
     CONVERSION,
+    INGESTION,
     INTERFACE,
     ROBUSTNESS,
 )

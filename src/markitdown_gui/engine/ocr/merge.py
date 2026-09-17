@@ -236,21 +236,38 @@ def strip_data_uris(markdown: str) -> str:
     return _IMAGE_REF.sub(replace, markdown)
 
 
-def assemble_pdf(page_parts: list[tuple[int, str, str]]) -> str:
+def page_anchor(page_number: int) -> str:
+    """Return the marker identifying where a page begins.
+
+    An HTML comment, so it is invisible wherever the Markdown is rendered but present in the
+    text a retrieval system indexes. Without it a passage recovered from a long document cannot
+    be traced back to a page, which is what a reader asks for first.
+
+    Args:
+        page_number: 1-based page number.
+
+    Returns:
+        The marker.
+    """
+    return f"<!-- page {page_number} -->"
+
+
+def assemble_pdf(page_parts: list[tuple[int, str, str]], *, anchors: bool = False) -> str:
     """Assemble per-page content into one document.
 
     Args:
         page_parts: Tuples of ``(page_number, extracted_text, recognised_block)`` in page order.
+        anchors: Whether to mark where each page begins.
 
     Returns:
         The assembled Markdown. Pages contributing no content are omitted, so a blank page does
         not leave a gap.
     """
     chunks: list[str] = []
-    for _page, extracted, recognised in page_parts:
+    for page, extracted, recognised in page_parts:
         section = "\n\n".join(part for part in (extracted.strip(), recognised.strip()) if part)
         if section:
-            chunks.append(section)
+            chunks.append(f"{page_anchor(page)}\n\n{section}" if anchors else section)
     return "\n\n".join(chunks)
 
 
@@ -296,3 +313,40 @@ def suppress_inside(
         if not inside:
             kept.append(line)
     return kept
+
+
+#: Words that begin a figure caption in technical documents.
+_CAPTION_WORDS = r"(?:Figure|Fig\.?|Table|Diagram|Chart|Plate|Scheme|Exhibit)"
+
+#: A caption line: a leading caption word, an identifier, then the caption's own words.
+_CAPTION = re.compile(
+    rf"^\s*{_CAPTION_WORDS}\s*([0-9IVXLC][\w.\u2013-]*)[.:\u2013-]?\s*(.{{0,80}})",
+    re.IGNORECASE,
+)
+
+#: Longest caption text carried into a filename.
+_CAPTION_WORDS_KEPT = 6
+
+
+def caption_of(lines: list[OcrLine]) -> str | None:
+    """Find the figure caption among a region's recognised lines.
+
+    A generated filename such as ``p003-fig01.png`` tells a reader nothing, so a folder of them
+    cannot be browsed and a figure cannot be named in a request to another tool. Where the
+    figure carries a caption, it is used to make the name meaningful.
+
+    Args:
+        lines: Lines recognised within the region.
+
+    Returns:
+        The caption, trimmed to a few words, or None if no line looks like one. The result is
+        document content and is sanitised before it reaches a filename.
+    """
+    for line in lines:
+        match = _CAPTION.match(line.text)
+        if not match:
+            continue
+        identifier, rest = match.group(1), match.group(2)
+        words = rest.split()[:_CAPTION_WORDS_KEPT]
+        return " ".join([identifier, *words]).strip() or identifier
+    return None

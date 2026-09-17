@@ -19,13 +19,15 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
 from . import coverage as coverage_mod
+from . import headings
+from . import images as images_mod
 from .coverage import Coverage, PageAnalysis
 from .errors import (
     CancelledError,
@@ -88,6 +90,25 @@ class OcrOptions:
     mark: bool = True
     #: Whether tabular structure is recovered from images.
     tables: bool = True
+
+
+@dataclass(frozen=True)
+class OutputOptions:
+    """Settings controlling the shape of the Markdown produced.
+
+    These exist for documents destined for a retrieval system rather than a reader. Each is off
+    or neutral by default, so output is unchanged unless asked for.
+    """
+
+    #: Whether each page is marked with a comment giving its number, so that a passage can be
+    #: traced back to a page. Invisible wherever the Markdown is rendered.
+    page_anchors: bool = False
+    #: Whether numbered section lines are promoted to Markdown headings. Inference: it adds
+    #: heading markers and no words. See :mod:`markitdown_gui.engine.headings`.
+    infer_headings: bool = False
+    #: Whether the document opens with a YAML block recording its source and settings, so that
+    #: a chunk lifted from it carries its provenance.
+    front_matter: bool = False
 
 
 @dataclass
@@ -174,15 +195,22 @@ class _Cancellation:
 class Converter:
     """Converts documents to Markdown. Reusable across many files."""
 
-    def __init__(self, ocr: OcrOptions | None = None, images: ImageOptions | None = None) -> None:
+    def __init__(
+        self,
+        ocr: OcrOptions | None = None,
+        images: ImageOptions | None = None,
+        output: OutputOptions | None = None,
+    ) -> None:
         """Construct a converter.
 
         Args:
             ocr: Recognition settings. Defaults to recognition enabled in automatic mode.
             images: Image handling settings. Defaults to replacing images with placeholders.
+            output: Settings shaping the Markdown produced. Defaults to plain output.
         """
         self.ocr = ocr or OcrOptions()
         self.images = images or ImageOptions()
+        self.output = output or OutputOptions()
         self._markitdown = build_markitdown()
         self._recognisers: _Recognisers | None = None
         self._exporter: ImageExporter | None = None
@@ -191,10 +219,10 @@ class Converter:
     def _needs_image_regions(self) -> bool:
         """Return whether figure regions must be located.
 
-        Recognition and image export consume the same regions, so either feature requires the
-        analysis pass that finds them.
+        Recognition, image export and inline images all consume the same regions, so any of
+        them requires the analysis pass that finds them.
         """
-        return self.ocr.enabled or self.images.export
+        return self.ocr.enabled or self.images.export or self.images.inline
 
     def _get_recognisers(self, result: ConversionResult) -> _Recognisers | None:
         """Return the recognition components, constructing them on first use.
@@ -287,10 +315,63 @@ class Converter:
 
         suffix = path.suffix.lower()
         if suffix == ".pdf":
-            return self._convert_pdf(path, report, cancellation)
-        if suffix in IMAGE_EXTENSIONS:
-            return self._convert_image(path, report, cancellation)
-        return self._convert_container(path, report, cancellation)
+            result = self._convert_pdf(path, report, cancellation)
+        elif suffix in IMAGE_EXTENSIONS:
+            result = self._convert_image(path, report, cancellation)
+        else:
+            result = self._convert_container(path, report, cancellation)
+
+        return self._shape_output(result, path)
+
+    def _shape_output(self, result: ConversionResult, path: Path) -> ConversionResult:
+        """Apply the output settings to a converted document.
+
+        Args:
+            result: The converted document.
+            path: Source document, named in the front matter when it is requested.
+
+        Returns:
+            The result, with its Markdown shaped as the output settings direct.
+        """
+        if self.output.infer_headings:
+            result.markdown = headings.promote(result.markdown)
+        if self.output.front_matter:
+            result.markdown = f"{self._front_matter(result, path)}\n{result.markdown}"
+        return result
+
+    def _front_matter(self, result: ConversionResult, path: Path) -> str:
+        """Build the YAML block recording where a document came from and how it was converted.
+
+        A chunk lifted out of a long document by a retrieval system arrives without context.
+        Recording the source and the settings at the head of the file gives that chunk
+        something to carry with it, and tells a reader which passages to treat as recognised.
+
+        Args:
+            result: The converted document.
+            path: Source document.
+
+        Returns:
+            The YAML block, delimited.
+        """
+        recognition = "off"
+        if self.ocr.enabled:
+            recognition = f"{self.ocr.mode}, tables {'on' if self.ocr.tables else 'off'}"
+
+        lines = [
+            "---",
+            f'source_document: "{path.name}"',
+            f"pages: {result.pages_total}",
+            f"recognition: {recognition}",
+            f"images: {self.images.mode}",
+        ]
+        if result.pages_ocred:
+            lines.append(f"pages_recognised: {result.pages_ocred}")
+        if result.tables_recognised:
+            lines.append(f"tables_recognised: {result.tables_recognised}")
+        if result.images_exported:
+            lines.append(f"figures_exported: {result.images_exported}")
+        lines.append("---")
+        return "\n".join(lines)
 
     def _build_exporter(self, path: Path, output_dir: str | Path | None) -> ImageExporter | None:
         """Construct the image exporter for this conversion, if export is enabled.
@@ -370,7 +451,7 @@ class Converter:
             EmptyDocumentError: If the document yields no content for another reason.
         """
         parts = [(analysis.page_number, analysis.text, "") for analysis in analyses]
-        markdown = merge_mod.assemble_pdf(parts)
+        markdown = merge_mod.assemble_pdf(parts, anchors=self.output.page_anchors)
 
         if not markdown.strip():
             if coverage_mod.document_has_no_text_layer(analyses):
@@ -414,7 +495,7 @@ class Converter:
         finally:
             document.close()
 
-        markdown = merge_mod.assemble_pdf(parts)
+        markdown = merge_mod.assemble_pdf(parts, anchors=self.output.page_anchors)
         if not markdown.strip():
             raise EmptyDocumentError(filename=path.name)
 
@@ -564,24 +645,37 @@ class Converter:
         if region.size == 0:
             return _RegionOutcome()
 
+        # Recognition runs before export so that a caption found on the figure can name the
+        # file it is written to.
+        lines: list[OcrLine] = []
+        if context.recognisers is not None:
+            lines = context.recognisers.engine.recognise(region)
+            caption = merge_mod.caption_of(lines)
+            if caption:
+                origin = replace(origin, label=caption)
+
         piece: list[str] = []
 
         if context.exporter is not None:
             exported = context.exporter.export_array(region, origin)
             if exported is not None:
                 piece.append(exported.markdown())
+        elif self.images.inline:
+            # A PDF's figures are areas of a page rather than embedded data, so inline mode has
+            # nothing to leave in place and must carry the region itself.
+            inline = images_mod.inline_reference(region, origin)
+            if inline:
+                piece.append(inline)
 
         is_table = False
-        if context.recognisers is not None:
-            lines = context.recognisers.engine.recognise(region)
-            if lines:
-                block = self._region_table(region, context.recognisers, origin, context.result)
-                is_table = bool(block)
-                if not block and not full_page:
-                    block = self._region_prose(lines, origin)
-                if block:
-                    piece.append(block)
-                    context.result.figures_ocred += 1
+        if context.recognisers is not None and lines:
+            block = self._region_table(region, context.recognisers, origin, context.result)
+            is_table = bool(block)
+            if not block and not full_page:
+                block = self._region_prose(lines, origin)
+            if block:
+                piece.append(block)
+                context.result.figures_ocred += 1
 
         return _RegionOutcome(markdown="\n\n".join(piece), is_table=is_table)
 

@@ -12,7 +12,7 @@ from collections.abc import Callable
 from tkinter import ttk
 from typing import Literal, cast
 
-from ..engine.converter import CollisionPolicy, OcrOptions
+from ..engine.converter import CollisionPolicy, OcrOptions, OutputOptions
 from ..engine.images import ImageMode, ImageOptions
 from .models import IMAGE_MODE_LABELS, IMAGE_MODE_VALUES
 from .settings import Settings
@@ -51,6 +51,9 @@ class ControlsPanel(ttk.LabelFrame):
         )
         self.export_pages_var = tk.BooleanVar(value=settings.export_pages)
         self.export_diagrams_var = tk.BooleanVar(value=settings.export_diagrams)
+        self.page_anchors_var = tk.BooleanVar(value=settings.page_anchors)
+        self.infer_headings_var = tk.BooleanVar(value=settings.infer_headings)
+        self.front_matter_var = tk.BooleanVar(value=settings.front_matter)
         self.collision_var = tk.StringVar(value=settings.collision)
         self.recursive_var = tk.BooleanVar(value=settings.recursive)
         self.output_var = tk.StringVar(value=settings.output_dir)
@@ -152,8 +155,31 @@ class ControlsPanel(ttk.LabelFrame):
         ttk.Separator(options, orient="horizontal").grid(
             row=8, column=0, columnspan=4, sticky="ew", pady=(10, 6)
         )
+        ttk.Label(options, text="For AI ingestion:").grid(row=9, column=0, sticky="w")
+        self.page_anchors_check = ttk.Checkbutton(
+            options,
+            text="Mark page numbers",
+            variable=self.page_anchors_var,
+        )
+        self.page_anchors_check.grid(row=9, column=1, sticky="w")
+        self.front_matter_check = ttk.Checkbutton(
+            options,
+            text="Record source and settings at the top",
+            variable=self.front_matter_var,
+        )
+        self.front_matter_check.grid(row=9, column=2, columnspan=2, sticky="w")
+        self.infer_headings_check = ttk.Checkbutton(
+            options,
+            text="Infer headings from numbered sections",
+            variable=self.infer_headings_var,
+        )
+        self.infer_headings_check.grid(row=10, column=1, columnspan=3, sticky="w")
+
+        ttk.Separator(options, orient="horizontal").grid(
+            row=11, column=0, columnspan=4, sticky="ew", pady=(10, 6)
+        )
         ttk.Label(options, text="If a file already exists:").grid(
-            row=9, column=0, columnspan=2, sticky="w"
+            row=12, column=0, columnspan=2, sticky="w"
         )
         self.collision_combo = ttk.Combobox(
             options,
@@ -162,7 +188,7 @@ class ControlsPanel(ttk.LabelFrame):
             width=14,
             values=("rename", "overwrite", "skip"),
         )
-        self.collision_combo.grid(row=9, column=2, sticky="w")
+        self.collision_combo.grid(row=12, column=2, sticky="w")
 
         self.convert_button = ttk.Button(
             self, text="CONVERT  →", command=on_convert, padding=(20, 8)
@@ -182,6 +208,9 @@ class ControlsPanel(ttk.LabelFrame):
             self.image_mode_combo,
             self.export_pages_check,
             self.export_diagrams_check,
+            self.page_anchors_check,
+            self.infer_headings_check,
+            self.front_matter_check,
             self.collision_combo,
         )
 
@@ -200,6 +229,14 @@ class ControlsPanel(ttk.LabelFrame):
             mode=cast("ImageMode", IMAGE_MODE_VALUES.get(self.image_mode_var.get(), "placeholder")),
             export_pages=self.export_pages_var.get(),
             export_diagrams=self.export_diagrams_var.get(),
+        )
+
+    def output_options(self) -> OutputOptions:
+        """Return the output shaping settings currently selected."""
+        return OutputOptions(
+            page_anchors=self.page_anchors_var.get(),
+            infer_headings=self.infer_headings_var.get(),
+            front_matter=self.front_matter_var.get(),
         )
 
     def collision_policy(self) -> CollisionPolicy:
@@ -223,6 +260,9 @@ class ControlsPanel(ttk.LabelFrame):
         settings.image_mode = self.image_options().mode
         settings.export_pages = self.export_pages_var.get()
         settings.export_diagrams = self.export_diagrams_var.get()
+        settings.page_anchors = self.page_anchors_var.get()
+        settings.infer_headings = self.infer_headings_var.get()
+        settings.front_matter = self.front_matter_var.get()
         settings.collision = self.collision_var.get()
         settings.recursive = self.recursive_var.get()
         settings.output_dir = self.output_var.get()

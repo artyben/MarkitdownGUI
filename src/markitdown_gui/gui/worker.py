@@ -19,6 +19,7 @@ from ..engine.converter import (
     CollisionPolicy,
     Converter,
     OcrOptions,
+    OutputOptions,
     write_output,
 )
 from ..engine.errors import CancelledError, ConversionError
@@ -48,6 +49,26 @@ class _Assignment:
     total: int
 
 
+@dataclass(frozen=True)
+class ConversionJob:
+    """Where a batch writes, and every setting it runs under.
+
+    Gathered into one value so that adding a setting does not widen the signature of every
+    method that carries it from the interface to the engine.
+    """
+
+    #: Folder the output is written to.
+    output_dir: Path
+    #: Recognition settings.
+    ocr: OcrOptions
+    #: Image handling settings.
+    images: ImageOptions
+    #: Settings shaping the Markdown produced.
+    output: OutputOptions
+    #: Policy for an output file that already exists.
+    collision: CollisionPolicy
+
+
 class ConversionWorker:
     """Runs a batch conversion on a background thread."""
 
@@ -71,29 +92,15 @@ class ConversionWorker:
         """Return the event that stops the conversion when set."""
         return self._cancel
 
-    def start(
-        self,
-        items: list[QueueItem],
-        output_dir: Path,
-        ocr: OcrOptions,
-        images: ImageOptions,
-        collision: CollisionPolicy,
-    ) -> None:
+    def start(self, items: list[QueueItem], job: ConversionJob) -> None:
         """Begin converting *items* on a background thread.
 
         Args:
             items: The whole queue. Items that are not convertible are skipped.
-            output_dir: Folder to write output into.
-            ocr: Recognition settings.
-            images: Image handling settings.
-            collision: Policy for an output file that already exists.
+            job: Where to write, and every setting the conversion runs under.
         """
         self._cancel.clear()
-        self._thread = threading.Thread(
-            target=self._run,
-            args=(list(items), output_dir, ocr, images, collision),
-            daemon=True,
-        )
+        self._thread = threading.Thread(target=self._run, args=(list(items), job), daemon=True)
         self._thread.start()
 
     def request_cancel(self) -> None:
@@ -109,16 +116,9 @@ class ConversionWorker:
         if self._thread is not None:
             self._thread.join(timeout=timeout)
 
-    def _run(
-        self,
-        items: list[QueueItem],
-        output_dir: Path,
-        ocr: OcrOptions,
-        images: ImageOptions,
-        collision: CollisionPolicy,
-    ) -> None:
+    def _run(self, items: list[QueueItem], job: ConversionJob) -> None:
         """Convert every convertible item, posting one event per state change."""
-        converter = Converter(ocr=ocr, images=images)
+        converter = Converter(ocr=job.ocr, images=job.images, output=job.output)
         completed = 0
         failed = 0
         indices = [index for index, item in enumerate(items) if item.convertible]
@@ -131,7 +131,7 @@ class ConversionWorker:
 
             self._events.put(FileStarted(index=index, position=position, total=total))
             assignment = _Assignment(item=items[index], index=index, position=position, total=total)
-            outcome = self._convert_one(converter, assignment, output_dir, collision)
+            outcome = self._convert_one(converter, assignment, job)
             if isinstance(outcome, FileConverted):
                 completed += 1
             elif isinstance(outcome, FileFailed):
@@ -151,16 +151,14 @@ class ConversionWorker:
         self,
         converter: Converter,
         assignment: _Assignment,
-        output_dir: Path,
-        collision: CollisionPolicy,
+        job: ConversionJob,
     ) -> FileConverted | FileFailed | FileCancelled:
         """Convert a single file and return the event describing the outcome.
 
         Args:
             converter: Converter to use, shared across the batch.
             assignment: The file and its position in the batch.
-            output_dir: Folder to write output into.
-            collision: Policy for an output file that already exists.
+            job: Where to write, and the settings the conversion runs under.
 
         Returns:
             The event describing what happened to this file.
@@ -177,10 +175,13 @@ class ConversionWorker:
                 assignment.item.path,
                 progress=report,
                 cancel=self._cancel,
-                output_dir=output_dir,
+                output_dir=job.output_dir,
             )
             written = write_output(
-                result.markdown, assignment.item.path, output_dir, collision=collision
+                result.markdown,
+                assignment.item.path,
+                job.output_dir,
+                collision=job.collision,
             )
         except CancelledError:
             return FileCancelled(index=index)

@@ -145,6 +145,45 @@ def test_options_are_persisted(app: App) -> None:
     assert Settings.load().export_pages is True
 
 
+def test_ingestion_options_are_persisted(app: App) -> None:
+    """The settings added for downstream ingestion must survive a session like the rest."""
+    app.controls.page_anchors_var.set(True)
+    app.controls.front_matter_var.set(True)
+    app.controls.infer_headings_var.set(True)
+    pump(app, 0.2)
+    app._persist()
+
+    saved = Settings.load()
+    assert saved.page_anchors is True
+    assert saved.front_matter is True
+    assert saved.infer_headings is True
+
+
+def test_ingestion_options_reach_the_engine(app: App) -> None:
+    """A control the engine never reads would be worse than no control at all."""
+    app.controls.page_anchors_var.set(True)
+    app.controls.front_matter_var.set(False)
+    app.controls.infer_headings_var.set(True)
+
+    options = app.controls.output_options()
+
+    assert options.page_anchors is True
+    assert options.front_matter is False
+    assert options.infer_headings is True
+
+
+def test_ingestion_options_lock_during_conversion(app: App) -> None:
+    """Every control must be in the locked set; one left out is changeable mid-run."""
+    lockable = app.controls.lockable_widgets()
+
+    for widget in (
+        app.controls.page_anchors_check,
+        app.controls.infer_headings_check,
+        app.controls.front_matter_check,
+    ):
+        assert widget in lockable
+
+
 # --- conversion ----------------------------------------------------------------------------
 
 

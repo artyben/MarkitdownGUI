@@ -25,6 +25,7 @@ than discarded: a false detection must cost nothing.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from .ocr.tables import rows_to_markdown
@@ -35,6 +36,18 @@ if TYPE_CHECKING:
     from pdfplumber.table import Table
 
 _log = get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class PageContent:
+    """A page's text, and where its tables were found."""
+
+    #: The page as Markdown, with any tables rendered as Markdown tables in reading order.
+    text: str = ""
+    #: Bounds of the tables converted, as ``(x0, top, x1, bottom)`` in PDF points. Used to keep
+    #: figure detection from offering a table that has already been extracted as a table.
+    table_boxes: list[tuple[float, float, float, float]] = field(default_factory=list)
+
 
 #: Most tables a page may contribute. A page reporting more than this has almost certainly had
 #: its rules or its column gaps misread, and the cost of converting each one is not repaid.
@@ -105,23 +118,23 @@ def _find_tables(page: Page) -> list[Table]:
     return sorted(tables, key=lambda table: table.bbox[1])
 
 
-def extract(page: Page) -> str:
+def extract(page: Page) -> PageContent:
     """Return a page as Markdown, with its tables preserved.
 
     Args:
         page: Page to extract.
 
     Returns:
-        The page's text, with any tables rendered as Markdown tables in reading order. Falls
-        back to plain text extraction if no table is detected or none converts.
+        The page's content. Falls back to plain text extraction, and no table bounds, if no
+        table is detected or none converts.
     """
     tables = _find_tables(page)
     if not tables:
-        return (page.extract_text() or "").strip()
+        return PageContent(text=(page.extract_text() or "").strip())
 
     parts: list[str] = []
+    converted: list[tuple[float, float, float, float]] = []
     cursor = 0.0
-    converted = 0
     for table in tables:
         _x0, top, _x1, bottom = table.bbox
         if bottom <= cursor:
@@ -140,7 +153,7 @@ def extract(page: Page) -> str:
                 parts.append(body)
         else:
             parts.append(markdown)
-            converted += 1
+            converted.append(table.bbox)
         cursor = bottom
 
     below = _crop_text(page, cursor, float(page.height))
@@ -150,6 +163,6 @@ def extract(page: Page) -> str:
     if not converted:
         # Every detection was rejected. Plain extraction of the whole page is more faithful
         # than a page reassembled from bands.
-        return (page.extract_text() or "").strip()
+        return PageContent(text=(page.extract_text() or "").strip())
 
-    return "\n\n".join(parts).strip()
+    return PageContent(text="\n\n".join(parts).strip(), table_boxes=converted)

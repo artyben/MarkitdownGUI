@@ -27,7 +27,10 @@ from markitdown_gui.engine.images import (
     ImageOrigin,
     is_worth_exporting,
     sidecar_name,
+    slugify,
 )
+from markitdown_gui.engine.ocr.engine import OcrLine
+from markitdown_gui.engine.ocr.merge import caption_of
 
 EXPORT = ImageOptions(mode="export")
 NO_OCR = OcrOptions(enabled=False)
@@ -312,3 +315,62 @@ def test_exported_image_paths_are_never_logged(corpus: Path, tmp_path: Path) -> 
     finally:
         safelog.clear_sensitive()
         safelog.configure_logging(enabled=False)
+
+
+# --- caption-derived filenames ------------------------------------------------------------------
+
+
+def test_a_caption_makes_the_filename_meaningful() -> None:
+    """A folder of p003-fig01.png cannot be browsed; a caption fixes that."""
+    name = ImageExporter._name("fig", 3, 1, ".png", "1-11. Wire-rope cutter")
+
+    assert name == "p003-fig01-1-11-wire-rope-cutter.png"
+
+
+def test_a_crafted_caption_cannot_escape_the_folder() -> None:
+    """The caption is document content, so it is treated as hostile."""
+    hostile_captions = (
+        "../../../evil",
+        r"..\..\evil",
+        r"C:\Windows\system32\evil",
+        "/etc/passwd",
+    )
+    for hostile in hostile_captions:
+        name = ImageExporter._name("fig", 3, 1, ".png", hostile)
+        assert "/" not in name
+        assert "\\" not in name
+        assert ".." not in name
+        assert name.startswith("p003-fig01-")
+        assert name.endswith(".png")
+
+
+def test_a_caption_never_replaces_the_generated_name() -> None:
+    """Identity comes from the generated part, so two figures cannot collide on one caption."""
+    first = ImageExporter._name("fig", 3, 1, ".png", "Figure 1")
+    second = ImageExporter._name("fig", 3, 2, ".png", "Figure 1")
+
+    assert first != second
+
+
+def test_an_unusable_caption_leaves_the_generated_name_alone() -> None:
+    assert ImageExporter._name("fig", 3, 1, ".png", "...") == "p003-fig01.png"
+    assert ImageExporter._name("fig", 3, 1, ".png", None) == "p003-fig01.png"
+
+
+def test_a_long_caption_is_truncated() -> None:
+    assert len(slugify("word " * 50)) <= 40
+
+
+def test_a_caption_is_found_on_a_figure() -> None:
+    lines = [
+        OcrLine(text="Wire rope", confidence=0.9, box=(0, 0, 10, 10)),
+        OcrLine(text="Figure 1-11. Wire-rope cutter", confidence=0.9, box=(0, 20, 10, 30)),
+    ]
+
+    assert caption_of(lines) == "1-11. Wire-rope cutter"
+
+
+def test_text_without_a_caption_yields_none() -> None:
+    lines = [OcrLine(text="Blade and seizings", confidence=0.9, box=(0, 0, 10, 10))]
+
+    assert caption_of(lines) is None
