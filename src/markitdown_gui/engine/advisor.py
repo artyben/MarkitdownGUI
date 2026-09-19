@@ -123,14 +123,15 @@ HEADINGS_PAGE_SHARE = 0.03
 #:
 #: Measured over the fourteen corpus documents, eight sampled pages each. Born-digital documents
 #: sit between 0.94 and 1.00, nine of them above 0.97. The one document the evaluation
-#: independently identified as carrying an old recognition layer — a 1970s maintenance manual —
-#: scored 0.67, and the next lowest, a illustrated procedure manual dense with captioned line drawings, 0.88.
+#: independently identified as carrying an old recognition layer — a scanned technical manual
+#: from the 1970s — scored 0.67, and the next lowest, an illustrated procedure manual dense
+#: with captioned line drawings, 0.88.
 #:
 #: The threshold is set at 0.80 rather than in the middle of that gap, because the measure has a
 #: known confound and the mistake it would make is expensive. Words printed inside a figure are
 #: read by recognition and are legitimately absent from the text layer, so a document of
-#: diagrams scores low without its text layer being at fault; the illustrated procedure manual is probably
-#: that case rather than a poor layer. Force mode re-reads every page and can multiply a
+#: diagrams scores low without its text layer being at fault; the illustrated manual is
+#: probably that case rather than a poor layer. Force mode re-reads every page and can multiply a
 #: conversion's duration several times over, whereas failing to recommend it leaves the user
 #: with a merely mediocre text layer and a guide that tells them what to try. At 0.80 the rule
 #: fires only on the case the evaluation actually established.

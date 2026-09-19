@@ -6,9 +6,9 @@ still contains that page, still reports the right page count, and still looks co
 in it says the content is missing.
 
 This is the most damaging outcome the converter can produce, because it is invisible. Measured
-against a large library of public regulatory material, converting without recognition left 7.2% of 5,168
-pages carrying nothing but a header, and in one volume it was 20% — the pages that carried the
-simulator qualification requirements.
+against a 5,168-page library of public regulatory material, converting without recognition left
+6.3% of pages carrying nothing but a header, and in one volume it was 20%. Recognition reduced
+it to 0.1%.
 
 Counting those pages costs nothing, because the text of each page is already in hand at the point
 it is assembled. Reporting the count turns a silent loss into a visible one.
@@ -19,9 +19,9 @@ from __future__ import annotations
 import re
 
 #: A page yielding fewer than this many words has produced a running header and nothing else.
-#: Chosen by measurement rather than judgement. Across 5,143 pages of the public regulatory
-#: Regulations, converted with and without recognition, the running headers left behind by lost
-#: pages carry five to seven words and real pages carry far more:
+#: Chosen by measurement rather than judgement. Across 5,143 pages of that same library,
+#: converted with and without recognition, the running headers left behind by lost pages carry
+#: five to seven words and real pages carry far more:
 #:
 #: =========  ==========================  =========================
 #: Threshold  Flagged without recognition Flagged with recognition

@@ -144,9 +144,9 @@ rewritten; the suite is now included and the counts reconcile.
 
 ### Defects found by evaluating against real documents
 
-Stage 6 converted a corpus of public technical documents — engineering standards,
-illustrated manuals, scanned technical manuals and financial tabulations — and assessed the output as a
-downstream AI system would receive it. Six further defects were found, none of which the test
+Stage 6 converted a corpus of public technical documents — engineering standards, illustrated
+procedure manuals, scanned technical manuals and financial tabulations — and assessed the
+output as a downstream AI system would receive it. Six further defects were found, none of which the test
 suite could have caught, because each concerned the quality of a result rather than its
 correctness.
 
