@@ -19,12 +19,15 @@ from contextlib import suppress
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from ..engine import bootstrap
+from ..engine import advisor, bootstrap, calibration
 from ..engine import estimate as estimate_mod
 from ..engine.estimate import format_duration
-from .controls import ControlsPanel
+from .advice_panel import AdvicePanel
+from .controls import ControlCallbacks, ControlsPanel
 from .models import (
     APP_TITLE,
+    AnalysisFinished,
+    AnalysisProgress,
     BatchFinished,
     ConversionEvent,
     EstimateReady,
@@ -41,7 +44,7 @@ from .progress import ProgressPanel
 from .queue_panel import QueueCallbacks, QueuePanel
 from .settings import Settings
 from .state import StateMachine, UiState
-from .worker import ConversionJob, ConversionWorker
+from .worker import AnalysisWorker, ConversionJob, ConversionWorker
 
 #: Interval, in milliseconds, at which the interface drains the worker's event queue.
 _POLL_INTERVAL_MS = 80
@@ -69,6 +72,7 @@ class App(ttk.Frame):
         self.items: list[QueueItem] = []
         self.events: queue.Queue[ConversionEvent] = queue.Queue()
         self.worker = ConversionWorker(self.events)
+        self.analyser = AnalysisWorker(self.events)
 
         self._estimate_sequence = 0
         self._poll_job: str | None = None
@@ -94,9 +98,15 @@ class App(ttk.Frame):
         self.controls = ControlsPanel(
             self,
             self.settings,
-            on_change=self._on_option_changed,
-            on_choose_output=self._choose_output,
-            on_convert=self._start_conversion,
+            ControlCallbacks(
+                on_change=self._on_option_changed,
+                on_choose_output=self._choose_output,
+                on_convert=self._start_conversion,
+                on_analyse=self._start_analysis,
+            ),
+        )
+        self.advice = AdvicePanel(
+            self, on_apply=self._apply_recommendation, on_dismiss=self._hide_advice
         )
         self.queue_panel = QueuePanel(
             paned,
@@ -116,7 +126,7 @@ class App(ttk.Frame):
         self.controls.grid(row=1, column=0, sticky="ew", pady=(10, 0))
 
         self.progress = ProgressPanel(self, on_cancel=self._request_cancel)
-        self.progress.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        self.progress.grid(row=3, column=0, sticky="ew", pady=(8, 0))
 
     def _convertible_items(self) -> list[QueueItem]:
         """Return the queued files that will be converted."""
@@ -220,9 +230,11 @@ class App(ttk.Frame):
         images = self.controls.image_options()
         self.progress.set_estimate("Estimating…")
 
+        machine = self._calibration()
+
         def work() -> None:
             try:
-                estimate = estimate_mod.estimate_batch(files, ocr, images)
+                estimate = estimate_mod.estimate_batch(files, ocr, images, machine=machine)
             except Exception:  # noqa: BLE001  (contained: a failed estimate must not crash)
                 self.events.put(EstimateReady(sequence=sequence, text=""))
                 return
@@ -285,9 +297,44 @@ class App(ttk.Frame):
             ),
         )
 
+    def _start_analysis(self) -> None:
+        """Examine the queued documents and offer the settings they suggest."""
+        files = self._convertible_items()
+        if not files:
+            messagebox.showwarning(APP_TITLE, "Add at least one supported file first.")
+            return
+
+        self._hide_advice()
+        self.ui_state.to_analysing()
+        self.progress.begin_batch(len(files))
+        self.progress.set_status("Analysing…")
+        self.analyser.start(
+            [item.path for item in files],
+            advisor.AnalysisOptions(
+                current=self.controls.recommendation(), machine=self._calibration()
+            ),
+        )
+
+    def _apply_recommendation(self, recommendation: advisor.Recommendation) -> None:
+        """Adopt what analysis recommended, without starting a conversion."""
+        self.controls.apply_recommendation(recommendation)
+        self._on_option_changed()
+
+    def _show_advice(self, event: AnalysisFinished) -> None:
+        """Display the result of an analysis."""
+        if not event.advices or event.combined is None:
+            return
+        self.advice.show(event.advices, event.combined)
+        self.advice.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+
+    def _hide_advice(self) -> None:
+        """Remove the advice panel from the window."""
+        self.advice.grid_remove()
+
     def _request_cancel(self) -> None:
-        """Ask the conversion to stop."""
+        """Ask whatever is running to stop."""
         self.worker.request_cancel()
+        self.analyser.request_cancel()
         self.ui_state.to_cancelling()
         self.progress.set_status("Cancelling…")
 
@@ -313,6 +360,9 @@ class App(ttk.Frame):
         if self.worker.is_running:
             self.worker.request_cancel()
             self.worker.join(timeout=_SHUTDOWN_TIMEOUT_SECONDS)
+        if self.analyser.is_running:
+            self.analyser.request_cancel()
+            self.analyser.join(timeout=_SHUTDOWN_TIMEOUT_SECONDS)
 
     def _apply_event(self, event: ConversionEvent) -> None:
         """Apply one worker event to the interface."""
@@ -332,8 +382,31 @@ class App(ttk.Frame):
                 self._set_item_status(
                     event.index, ItemStatus.CANCELLED, "Not converted — cancelled"
                 )
+            case AnalysisProgress():
+                self._apply_analysis_progress(event)
+            case AnalysisFinished():
+                self._apply_analysis_finished(event)
             case BatchFinished():
                 self._apply_batch_finished(event)
+
+    def _apply_analysis_progress(self, event: AnalysisProgress) -> None:
+        """Report progress through an analysis."""
+        self.progress.set_file_progress(1.0, f"Examined {event.name}")
+        self.progress.set_batch_progress(event.completed, event.total)
+
+    def _apply_analysis_finished(self, event: AnalysisFinished) -> None:
+        """Show what analysis found and unlock the interface."""
+        self.ui_state.to_idle()
+        if event.cancelled:
+            self.progress.finish("Analysis cancelled.", completed=False)
+        elif not event.advices:
+            self.progress.finish("Nothing could be analysed.", completed=False)
+        else:
+            examined = len(event.advices)
+            self.progress.finish(
+                f"Analysed {examined} file{'s' if examined != 1 else ''}.", completed=True
+            )
+        self._show_advice(event)
 
     def _apply_file_started(self, event: FileStarted) -> None:
         """Mark a file as in progress."""
@@ -365,6 +438,31 @@ class App(ttk.Frame):
         self.preview.show(item.markdown)
         self.progress.set_file_progress(1.0, self.progress.file_status_var.get())
         self.progress.set_batch_progress(event.position, event.total)
+        self._learn_speed(event)
+
+    def _learn_speed(self, event: FileConverted) -> None:
+        """Fold a completed conversion into this machine's speed calibration.
+
+        The estimator's rates were measured on one machine. Comparing what it predicted with
+        what the conversion actually took is the only reliable way to know how much slower this
+        one is, since the difference comes as much from thermal limits, virus scanning and a
+        synchronising output folder as from the processor.
+        """
+        learned = calibration.observe(
+            self._calibration(),
+            predicted=event.predicted_seconds,
+            actual=event.seconds,
+            used_ocr=event.used_ocr,
+        )
+        self.settings.speed_text = learned.text
+        self.settings.speed_recognition = learned.recognition
+        self.settings.save()
+
+    def _calibration(self) -> calibration.Calibration:
+        """Return what has been learned about this machine's speed."""
+        return calibration.Calibration(
+            text=self.settings.speed_text, recognition=self.settings.speed_recognition
+        )
 
     def _apply_file_failed(self, event: FileFailed) -> None:
         """Record a failed conversion."""

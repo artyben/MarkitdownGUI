@@ -9,6 +9,10 @@ scanned documents.
 document content or file identity is retained; nothing about your files is ever logged; and it
 installs per-user without administrator rights from a single `.exe`.
 
+It will also examine a document and tell you which settings suit it before you commit an hour to
+converting it, report the pages a conversion could not recover rather than leaving them quietly
+missing, and run without its window as a step in a pipeline.
+
 ---
 
 ## For reviewers
@@ -125,6 +129,22 @@ the code alone.
 - **ExifTool is not bundled**, so EXIF metadata is unavailable and audio is unsupported. It is
   GPL-licensed and has a documented history of remote-code-execution vulnerabilities; OCR gives
   more value from images than metadata would.
+- **The advisor recommends and never applies.** Analysis sets nothing on its own: the user
+  presses Apply, sees what changed, and converts themselves. Same principle as heading inference
+  being off by default — the software should not silently decide something the user would want
+  to know it had decided.
+- **Advice is derived from signals, not from a label.** The document's classification is shown to
+  the user; the settings are computed from the underlying measurements directly. Forced by
+  measurement: agreement between a sampled classification and a full pass did not improve with
+  sample size, because a classification is a hard partition and a document sitting at 4.9%
+  against a 5% threshold flips on nothing. Judged on the settings, it behaves.
+- **Estimates are calibrated, not inferred from hardware.** How much slower a machine is comes as
+  much from thermal limits, virus scanning and a synchronising output folder as from the
+  processor, and none of those appear in a model number. The application measures what the
+  machine actually did and corrects from there.
+- **No parallelism above the inference runtime.** Measured before deciding: recognition already
+  occupies about six cores through ONNX Runtime, and an application-level worker pool has its
+  knee at two workers for a 1.13x gain. Not worth the complexity or the compliance surface.
 - **One-folder packaging, no UPX.** One-file packaging unpacks to `%TEMP%` on every launch and,
   like UPX compression, is a well-known trigger for antivirus and application-control heuristics.
 

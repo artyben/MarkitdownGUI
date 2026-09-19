@@ -9,8 +9,17 @@ Scope of the block:
 * Refused: connections and datagrams to any non-loopback address, and resolution of any
   non-loopback hostname.
 * Permitted: loopback (``127.0.0.0/8``, ``::1``, ``localhost``). A loopback connection cannot
-  carry data off the device. It is permitted because :func:`socket.socketpair` is implemented on
-  Windows using a loopback TCP connection, which the standard library relies on.
+  carry data off the device, so permitting it costs nothing against the guarantee this guard
+  exists to make.
+
+  The permission is a precaution rather than a requirement. :func:`socket.socketpair` is
+  implemented on Windows over a loopback TCP connection, and standard-library machinery can
+  reach for it without the application asking; blocking loopback would risk breaking that for
+  no security gain. It was measured: instrumenting :func:`socket.socketpair` and
+  :meth:`socket.socket.connect` across bootstrap, a conversion and construction of the
+  recogniser recorded no loopback use by any component of this application. The permission is
+  therefore held open deliberately, and ``test_loopback_is_permitted`` keeps it explicit rather
+  than incidental.
 
 Connection and resolution are blocked independently: the block on connection does not depend on
 resolution having failed first.
@@ -162,12 +171,3 @@ def install() -> None:
 def is_installed() -> bool:
     """Return whether the guard is currently installed in this process."""
     return _state.installed
-
-
-def worker_initializer() -> None:
-    """Install the guard in a worker process.
-
-    A child process starts with a fresh interpreter, so the guard must be installed there too.
-    Intended as the ``initializer`` argument to a process pool.
-    """
-    install()

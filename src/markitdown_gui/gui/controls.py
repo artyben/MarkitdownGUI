@@ -9,38 +9,44 @@ from __future__ import annotations
 
 import tkinter as tk
 from collections.abc import Callable
+from dataclasses import dataclass
 from tkinter import ttk
 from typing import Literal, cast
 
+from ..engine.advisor import Recommendation
 from ..engine.converter import CollisionPolicy, OcrOptions, OutputOptions
 from ..engine.images import ImageMode, ImageOptions
 from .models import IMAGE_MODE_LABELS, IMAGE_MODE_VALUES
 from .settings import Settings
 
 
+@dataclass(frozen=True)
+class ControlCallbacks:
+    """Actions the controls panel reports back to its owner."""
+
+    #: Called whenever any option changes.
+    on_change: Callable[[], None]
+    #: Called when the user asks to choose an output folder.
+    on_choose_output: Callable[[], None]
+    #: Called when the user starts a conversion.
+    on_convert: Callable[[], None]
+    #: Called when the user asks for the queued documents to be examined.
+    on_analyse: Callable[[], None]
+
+
 class ControlsPanel(ttk.LabelFrame):
     """Presents the conversion options and starts a conversion."""
 
-    def __init__(
-        self,
-        parent: tk.Misc,
-        settings: Settings,
-        *,
-        on_change: Callable[[], None],
-        on_choose_output: Callable[[], None],
-        on_convert: Callable[[], None],
-    ) -> None:
+    def __init__(self, parent: tk.Misc, settings: Settings, callbacks: ControlCallbacks) -> None:
         """Construct the panel and its variables.
 
         Args:
             parent: Containing widget.
             settings: Saved settings used as the initial values.
-            on_change: Called whenever any option changes.
-            on_choose_output: Called when the user asks to choose an output folder.
-            on_convert: Called when the user starts a conversion.
+            callbacks: What the panel reports back to its owner.
         """
         super().__init__(parent, text="Conversion options", padding=8)
-        self._on_change = on_change
+        self._on_change = callbacks.on_change
 
         self.ocr_var = tk.BooleanVar(value=settings.ocr_enabled)
         self.mode_var = tk.StringVar(value=settings.ocr_mode)
@@ -58,7 +64,7 @@ class ControlsPanel(ttk.LabelFrame):
         self.recursive_var = tk.BooleanVar(value=settings.recursive)
         self.output_var = tk.StringVar(value=settings.output_dir)
 
-        self._build(on_choose_output, on_convert)
+        self._build(callbacks)
 
         # Traced on the variable rather than the widget command, so dependent controls stay
         # correct however a value changes: pointer, keyboard, or restored settings.
@@ -77,14 +83,14 @@ class ControlsPanel(ttk.LabelFrame):
 
         self.sync_dependent_controls()
 
-    def _build(self, on_choose_output: Callable[[], None], on_convert: Callable[[], None]) -> None:
+    def _build(self, callbacks: ControlCallbacks) -> None:
         """Create and lay out the widgets."""
         self.columnconfigure(1, weight=1)
 
         ttk.Label(self, text="Output folder:").grid(row=0, column=0, sticky="w")
         self.output_entry = ttk.Entry(self, textvariable=self.output_var, state="readonly")
         self.output_entry.grid(row=0, column=1, sticky="ew", padx=8)
-        self.output_button = ttk.Button(self, text="Change…", command=on_choose_output)
+        self.output_button = ttk.Button(self, text="Change…", command=callbacks.on_choose_output)
         self.output_button.grid(row=0, column=2)
 
         options = ttk.Frame(self)
@@ -190,15 +196,22 @@ class ControlsPanel(ttk.LabelFrame):
         )
         self.collision_combo.grid(row=12, column=2, sticky="w")
 
-        self.convert_button = ttk.Button(
-            self, text="CONVERT  →", command=on_convert, padding=(20, 8)
+        buttons = ttk.Frame(self)
+        buttons.grid(row=2, column=0, columnspan=3, pady=(12, 2))
+        self.analyse_button = ttk.Button(
+            buttons, text="Analyse first", command=callbacks.on_analyse, padding=(12, 8)
         )
-        self.convert_button.grid(row=2, column=0, columnspan=3, pady=(12, 2))
+        self.analyse_button.grid(row=0, column=0, padx=(0, 10))
+        self.convert_button = ttk.Button(
+            buttons, text="CONVERT  →", command=callbacks.on_convert, padding=(20, 8)
+        )
+        self.convert_button.grid(row=0, column=1)
 
     def lockable_widgets(self) -> tuple[tk.Widget, ...]:
         """Return the widgets disabled while a conversion is running."""
         return (
             self.convert_button,
+            self.analyse_button,
             self.output_button,
             self.ocr_check,
             self.auto_radio,
@@ -250,6 +263,35 @@ class ControlsPanel(ttk.LabelFrame):
     def set_output_dir(self, folder: str) -> None:
         """Set the selected output folder."""
         self.output_var.set(folder)
+
+    def apply_recommendation(self, recommendation: Recommendation) -> None:
+        """Set every control to what analysis recommends.
+
+        Called only when the user presses Apply. The conversion is not started: the point of
+        setting the controls rather than converting directly is that the user sees what changed
+        and can undo any of it before committing.
+
+        Args:
+            recommendation: The settings to adopt.
+        """
+        self.ocr_var.set(recommendation.ocr.enabled)
+        self.mode_var.set(recommendation.ocr.mode)
+        self.tables_var.set(recommendation.ocr.tables)
+        self.mark_var.set(recommendation.ocr.mark)
+        self.image_mode_var.set(
+            IMAGE_MODE_LABELS.get(recommendation.images.mode, IMAGE_MODE_LABELS["placeholder"])
+        )
+        self.export_pages_var.set(recommendation.images.export_pages)
+        self.export_diagrams_var.set(recommendation.images.export_diagrams)
+        self.page_anchors_var.set(recommendation.output.page_anchors)
+        self.infer_headings_var.set(recommendation.output.infer_headings)
+        self.front_matter_var.set(recommendation.output.front_matter)
+
+    def recommendation(self) -> Recommendation:
+        """Return the settings currently selected, in the advisor's shape."""
+        return Recommendation(
+            ocr=self.ocr_options(), images=self.image_options(), output=self.output_options()
+        )
 
     def apply_to(self, settings: Settings) -> None:
         """Copy the current selections into *settings*."""

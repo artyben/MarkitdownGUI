@@ -1,6 +1,6 @@
 # MarkItDown GUI — Software Specification
 
-**Document version:** 2.0 · **Date:** 16 September 2026 · **Product version:** 0.3.0
+**Document version:** 2.1 · **Date:** 19 September 2026 · **Product version:** 0.4.0
 
 This document describes what the software does, how it is built, and how it satisfies the
 operating constraints set for it. Sections 1 to 8 describe the product. Section 9 states each
@@ -203,11 +203,11 @@ Verified by 35 tests in `tests/test_image_export.py`; see requirements F3.1 to F
 ### 3.1 Window layout
 
 ```
-┌──────────────────────────────────────────────────────────────────────┐
-│  MarkItDown GUI                                      [_] [□] [X]     │
-├───────────────────────────┬──────────────────────────────────────────┤
-│  INPUT FILES              │  MARKDOWN PREVIEW                        │
-│                           │                                          │
+┌───────────────────────────────────────────────────────────────────────┐
+│  MarkItDown GUI                                   [_] [□] [X]         │
+├───────────────────────────┬───────────────────────────────────────────┤
+│  INPUT FILES              │  MARKDOWN PREVIEW                         │
+│                           │                                           │
 │  11 files will be converted ·      │  │ # Quarterly Report            │
 │  2 will be skipped (unsupported)   │  │                               │
 │  ┌──────────────────┬───────────┐  │  │ ## Summary                    │
@@ -226,9 +226,21 @@ Verified by 35 tests in `tests/test_image_export.py`; see requirements F3.1 to F
 │            (   ) Force — OCR every page, ignoring the text layer      │
 │      ☑ Recognise tables in images  ☑ Mark OCR content  ☐ Keep images  │
 │      If a file already exists: [ rename ▾ ]                           │
-│                        ┌──────────────┐                               │
-│                        │   CONVERT →  │                               │
-│                        └──────────────┘                               │
+│          ┌────────────────┐  ┌──────────────┐                         │
+│          │  Analyse first │  │   CONVERT →  │                         │
+│          └────────────────┘  └──────────────┘                         │
+├───────────────────────────────────────────────────────────────────────┤
+│  ANALYSIS   (appears only after Analyse; dismissible)                 │
+│  Analysis of 8 documents · 480 of 5,168 pages examined                │
+│    !!  About 7% of pages have little or no text layer — roughly 360   │
+│        of 5,168. Converting without recognition would lose them, and  │
+│        the output would not look incomplete.                          │
+│    ·   36 ruled tables found in the pages examined.                   │
+│    ·   The document numbers its sections — roughly 312 of them.       │
+│  Recommended:  recognition auto · tables · page markers · headings    │
+│  Estimated:    about 1 hour as recommended, about 30 minutes as       │
+│                currently set                                          │
+│  [ Apply recommendation ]  [ Dismiss ]                                │
 ├───────────────────────────────────────────────────────────────────────┤
 │  Estimated conversion time: about 4 minutes for 12 files (86 pages,   │
 │  31 needing OCR)                                                      │
@@ -282,8 +294,24 @@ therefore discards only the file in progress and those not yet started; every co
 already on disk and is kept. Remaining files are marked `Cancelled` in the queue. A single file
 failing does not abort the batch.
 
-Conversion runs on a worker thread with OCR dispatched to a process pool, so the UI thread is not
-blocked and the window remains responsive throughout.
+Conversion runs on a single worker thread, so the UI thread is not blocked and the window remains
+responsive throughout. Analysis runs on the same basis, on its own worker.
+
+**Correction, 19 September 2026.** This paragraph previously read "with OCR dispatched to a process
+pool". There is no process pool in this software and there never was. The claim was carried over
+from an early design note (`OCR_DESIGN.md`) and was not revised when the implementation took a
+different route.
+
+The correction is narrower than it looks, because recognition *is* parallel — by the inference
+runtime rather than by the application. Measured per phase on one document: text extraction runs on
+**1.0 cores**, being pure Python and holding the interpreter lock, while recognition occupies
+**5.9 cores**, ONNX Runtime parallelising internally without being asked. Adding an application
+level process pool was then measured and rejected: the knee is at two workers for a gain of 1.13x,
+because the cores are already in use.
+
+This is the third instance found of documentation describing behaviour the software does not have,
+after the two-extraction-path claim and the force-mode table claim, and it is recorded here for the
+same reason as those.
 
 Verified by nine tests; see requirements F4.3 and F4.4 in `docs/TRACEABILITY.md`.
 
@@ -452,6 +480,125 @@ source, for the same reason.
 
 Verified by nineteen tests; see requirements F6.1 to F6.5 in `docs/TRACEABILITY.md`.
 
+### 4.5 Reporting content a conversion could not recover
+
+A page whose content is an image yields, when recognition is off, its running header and nothing
+else. The conversion succeeds, the output file is written, and it reads as complete. The pages are
+simply missing, and nothing says so.
+
+Every page is therefore tested for substance as the document is assembled, and pages producing
+none are counted. A page holding a Markdown table is exempt, because a table is content whatever
+its word count. The threshold was set by measurement against the evaluation corpora rather than
+chosen: at ten words, the count matches a manual reading of which pages had genuinely produced
+nothing.
+
+The count is reported in four places, so that whichever way the output is being consumed the loss
+is visible: as a note on the result, in the queue's status column, in the front matter when it is
+enabled, and in the headless JSON report. Where recognition was off and the loss is more than a
+rounding error, the note names recognition as the remedy.
+
+Measured against a 5,168-page regulation library: **6.3%** of pages produced nothing without
+recognition, falling to **0.1%** with it.
+
+Requirement F1.3 · eight tests
+
+### 4.6 Analysing a document before converting it
+
+Which settings suit a document depends on what is inside it, and a user cannot always tell by
+looking — a scanned appendix inside a typeset standard is invisible until the output is missing
+it. On a five-thousand-page library the cost of choosing wrongly is an hour of conversion and a
+result quietly incomplete.
+
+**Analyse** examines a sample of each queued document and reports what it found and what follows
+from it. It recommends; it never applies. In the interface, **Apply recommendation** sets the
+controls and starts nothing, so the user sees what changed before committing. Headlessly, the
+command line is obeyed as written unless `--auto-settings` is passed.
+
+**What it looks at.** Nothing new is computed. Text coverage per page, ruled tables offered and
+accepted, raster figures, vector diagram candidates and numbered section lines are all already
+produced by the conversion pipeline; analysis reads them from a sample instead of discarding
+them. One thing is additional: a few pages are recognised and compared with the text already in
+the document, which is the only way to detect a text layer that exists but does not say what the
+page says.
+
+**What it concludes.** Each decision is taken from the signal that bears on it rather than from
+the document's overall classification. That separation was forced by measurement: comparing a
+sampled classification against a full pass, agreement did not improve with sample size at all,
+because a classification is a hard partition of continuous signals and a document sitting at 4.9%
+against a 5% threshold changes label on nothing. Judged on the *settings* the sample leads to, the
+measurement behaves as expected. The label is shown to the user; the settings are what was tuned.
+
+| Signal | Conclusion |
+|---|---|
+| Most pages have no text layer | A scan. Without recognition it converts to almost nothing |
+| Some pages have little or no text layer | Recognition advised — the silent-loss case |
+| Recognised text disagrees with the text layer | An old recognition layer. Force mode is likely to be more faithful |
+| Ruled regions offered as tables, few accepted | The rules are drawn but the text layer does not place words in them; recognition recovers them from the page image |
+| Vector diagrams present | Export them: their content is lines, not text |
+| Sections numbered | Heading inference will give the output real structure |
+| Nothing numbered | Heading inference would do nothing, and is said so |
+
+**Sample size.** Sixty pages, spread evenly and offset from the front, because front matter is
+unrepresentative. Sixty was the smallest sample reproducing every decision a full pass makes
+across fourteen documents and 7,300 pages of the evaluation corpora; forty got four decisions
+wrong. Accuracy is not monotonic above sixty, because what remains is single near-threshold
+decisions flipping on which pages the sample lands on rather than a sample too small to see the
+document.
+
+**Cost.** Sampling is 2 to 6 seconds and nearly flat in document length. The recognition check
+adds most of the remainder, bringing a whole analysis to between 6 and 37 seconds; it is skipped
+where there is no text layer to check, and `--no-text-layer-check` turns it off.
+
+**Over a batch.** One conversion runs under one set of settings, so each option is enabled if any
+document wants it — except Force mode, which requires a majority, since forcing recognition over a
+batch because one member has a poor text layer would multiply every other member's conversion
+time for no gain.
+
+Requirements F7.1 to F7.5 · fifteen tests
+
+### 4.7 Operation without the interface
+
+The software is a desktop program, which ruled out the use it is otherwise suited to: a load step
+in a document pipeline, converting a library overnight. A command line mirroring the interface's
+options now drives the same engine.
+
+```
+MarkItDownGUI.exe --convert <input> --output <folder> [options] [--report <file.json>]
+MarkItDownGUI.exe --analyse <input> [--report <file.json>]
+```
+
+The compliance argument is that this adds an entry point and not a capability: the same converter
+allow-list, the same egress guard, the same logging policy, the same engine. Nothing here converts
+a document the interface could not, or writes anywhere the interface would not.
+
+On the distinction from logging: the command prints filenames and progress to the console, as the
+interface shows them on screen. Constraint A3 governs what is written to a *log file*, and is
+unchanged. A caller redirecting console output to a file is making that choice for themselves, as
+they would with any command-line program.
+
+The JSON report records the settings used, each file's outcome with a typed failure reason, the
+pages that produced no text, and — where `--auto-settings` was used — the advice that chose the
+settings, so a run is explainable after the fact. Exit status distinguishes complete success,
+partial failure, a usage error, and nothing to convert.
+
+`--resume` skips files whose output is already present, so a batch stopped at file 150 of 200 is
+continued rather than repeated.
+
+Requirements F8.1 to F8.3 · eleven tests, plus verification of both entry points on the installed
+artefact by `--self-check`
+
+### 4.8 Long runs
+
+A conversion of a large library takes hours, and the user is not sitting at the machine for them.
+While a conversion or an analysis runs, the software asks Windows not to let the machine sleep on
+its idle timer, and releases the request when the work ends. The request is per-thread, needs no
+elevation and affects nothing outside this process, so it carries no implication for A4.
+
+It holds off the idle timeout only. It does not stop a user closing the lid, an administrator
+policy suspending the machine, or a forced shutdown, so the guide still tells the user the machine
+must stay awake. It removes the commonest cause of an interrupted overnight conversion rather than
+guaranteeing none can occur.
+
 ---
 
 ## 5. Architecture
@@ -462,16 +609,21 @@ in one layer, which can be audited independently of the interface.
 
 ```
 markitdown_gui/
+├── cli.py                      # Headless entry point: --convert and --analyse
 ├── engine/                     # No GUI imports. Headless-testable.
 │   ├── egress_guard.py         # A1 — process-wide network block
 │   ├── registry.py             # A1 — builds the pruned converter set
 │   ├── converter.py            # Orchestration; convert_file(path) -> ConversionResult
+│   ├── advisor.py              # Examines a document and recommends settings
 │   ├── coverage.py             # Per-page text-layer coverage analysis
 │   ├── pagetext.py             # Page text with its ruled tables preserved
 │   ├── headings.py             # Heading inference from section numbering
 │   ├── assembly.py             # Splitting and merging for upload limits
 │   ├── images.py               # Image export; the only module that writes image data
 │   ├── estimate.py             # Folder scan and duration estimation
+│   ├── calibration.py          # Corrects estimates to this machine's measured speed
+│   ├── completeness.py         # Counts pages that produced no content
+│   ├── wakefulness.py          # Holds off the idle timer during a long run
 │   ├── ocr/
 │   │   ├── engine.py           # RapidOCR wrapper, local model paths
 │   │   ├── raster.py           # pypdfium2 page rendering
@@ -486,8 +638,9 @@ markitdown_gui/
 │   ├── queue_panel.py          # Input file list
 │   ├── preview_panel.py        # Markdown preview
 │   ├── controls.py             # Output folder and conversion options
+│   ├── advice_panel.py         # Shows what analysis found; Apply and Dismiss
 │   ├── progress.py             # Progress bars and status line
-│   ├── worker.py               # Conversion worker thread
+│   ├── worker.py               # Conversion and analysis worker threads
 │   ├── state.py                # Interface lock state machine
 │   └── settings.py             # Persisted preferences (no file history)
 ├── resources/
@@ -735,9 +888,11 @@ and `sendto`, and `socket.create_connection`, `getaddrinfo` and `gethostbyname`.
 open an outbound connection, or to resolve a name, raises. The guard is installed unconditionally
 and there is no user-accessible setting to disable it.
 
-Loopback is permitted, because the standard library implements `socketpair` over loopback on
-Windows and blocking it would prevent the process pool from starting. A loopback connection cannot
-carry data off the device.
+Loopback is permitted. A loopback connection cannot carry data off the device, so the guarantee is
+unaffected; the permission exists because the standard library implements `socketpair` over
+loopback on Windows and may reach for it without the application asking. Measurement found no
+component of this software opening a loopback connection, so the permission is a precaution rather
+than a requirement. It previously cited a process pool, which does not exist; see §3.3.
 
 A network call from any component, including one introduced by a future dependency update, fails
 immediately rather than silently succeeding.

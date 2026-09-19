@@ -3,4 +3,4 @@
 See ``SOFTWARE_SPECIFICATION.md`` for the full design and compliance rationale.
 """
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"

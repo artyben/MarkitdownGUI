@@ -214,6 +214,32 @@ def _check_conversion(report: _Report) -> None:
         report.check("Conversion produces output", passed="Patel" in result.markdown)
 
 
+def _check_headless(report: _Report) -> None:
+    """Verify that the headless entry points work on the built artefact.
+
+    Checked here rather than only in the test suite because the headless path is the one a
+    pipeline uses unattended, where a failure is discovered late or not at all.
+    """
+    from markitdown_gui.cli import EXIT_OK, run  # noqa: PLC0415  (deferred: see module docstring)
+
+    report.section("Headless")
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        sample = root / "selfcheck.csv"
+        sample.write_text("name,role\nA Patel,Ops\n", encoding="utf-8")
+        destination = root / "out"
+        destination.mkdir()
+
+        code = run(["--convert", str(sample), "--output", str(destination), "--quiet"])
+        written = destination / "selfcheck.md"
+        report.check("Headless conversion runs", passed=code == EXIT_OK)
+        report.check("Headless conversion writes output", passed=written.is_file())
+
+        report.check(
+            "Headless analysis runs", passed=run(["--analyse", str(sample), "--quiet"]) == EXIT_OK
+        )
+
+
 def _check_logging(report: _Report) -> None:
     """Verify that diagnostics are disabled by default."""
     import logging  # noqa: PLC0415  (deferred: see module docstring)
@@ -252,6 +278,7 @@ def self_check(report_path: str | None) -> int:
         _check_egress(report)
         _check_models(report)
         _check_conversion(report)
+        _check_headless(report)
         _check_logging(report)
     except Exception:  # noqa: BLE001  (any failure here is itself a reportable result)
         report.failures += 1
@@ -278,14 +305,23 @@ def main() -> int:
     Returns:
         The process exit code.
     """
-    # Required before any process pool is created in a packaged build. Without it, each worker
-    # relaunches the whole application instead of running the worker function.
+    # Harmless and required on Windows for any packaged application that might ever spawn a
+    # child interpreter: without it a child relaunches the whole application instead of running
+    # the worker function. This software creates no child processes of its own, but a
+    # dependency may, and the call costs nothing in the parent.
     multiprocessing.freeze_support()
 
     if "--self-check" in sys.argv:
         index = sys.argv.index("--self-check")
         report_path = sys.argv[index + 1] if len(sys.argv) > index + 1 else None
         return self_check(report_path)
+
+    # Headless mode, when the command line asks for it. The window is not created at all: a
+    # scheduled task has no desktop to create it on.
+    if any(argument in sys.argv for argument in ("--convert", "--analyse")):
+        from markitdown_gui.cli import run  # noqa: PLC0415  (deferred: see docstring)
+
+        return run(sys.argv[1:])
 
     from markitdown_gui.gui.app import main as run_app  # noqa: PLC0415  (deferred: see docstring)
 

@@ -16,7 +16,10 @@ values in play, so the name of the file currently being converted is removed eve
 not resemble a path.
 
 Handlers are attached to the root logger so that third-party libraries are subject to the same
-policy and cannot bypass it with their own logger.
+policy and cannot bypass it with their own logger. The document-parsing libraries are additionally
+held at INFO, because at DEBUG they log the contents of what they are parsing, which redaction
+cannot recognise as sensitive: those bytes are not path-shaped and are not registered values, they
+are simply the document.
 
 Verified by ``tests/test_compliance_a3_logging.py``.
 """
@@ -37,6 +40,24 @@ _MAX_LOG_BYTES = 1_000_000
 
 #: Number of rotated diagnostics files retained.
 _LOG_BACKUP_COUNT = 2
+
+#: Third-party loggers held at INFO however verbose the application is asked to be.
+#:
+#: The document parsers log the *contents* of what they are parsing at DEBUG: pdfminer emits
+#: every token and object it reads, including raw byte strings lifted out of the PDF. The
+#: redaction layers cannot help here, because those bytes are not path-shaped and are not
+#: registered values — they are simply the document. Nothing in the application asks for DEBUG
+#: today, so this closes a hazard rather than fixing a leak, but the cost of the guard is one
+#: line per library and the cost of the leak would be a log file full of document content.
+_NOISY_LIBRARIES: tuple[str, ...] = (
+    "pdfminer",
+    "pdfplumber",
+    "PIL",
+    "fontTools",
+)
+
+#: Level those libraries are capped at.
+_LIBRARY_LEVEL = logging.INFO
 
 #: Shortest value accepted by :func:`register_sensitive`. Shorter strings would match ordinary
 #: prose and redact text that carries no file identity.
@@ -223,7 +244,18 @@ def configure_logging(
 
     root.addHandler(handler)
     root.setLevel(level)
+    _silence_document_parsers()
     _logging_state.configured = True
+
+
+def _silence_document_parsers() -> None:
+    """Hold the document-parsing libraries at INFO, whatever level was requested.
+
+    See :data:`_NOISY_LIBRARIES` for why. Applied after the root level is set, so that raising
+    the application's verbosity cannot raise theirs with it.
+    """
+    for name in _NOISY_LIBRARIES:
+        logging.getLogger(name).setLevel(_LIBRARY_LEVEL)
 
 
 def get_logger(name: str) -> logging.Logger:

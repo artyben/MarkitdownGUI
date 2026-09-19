@@ -47,6 +47,10 @@ class PageContent:
     #: Bounds of the tables converted, as ``(x0, top, x1, bottom)`` in PDF points. Used to keep
     #: figure detection from offering a table that has already been extracted as a table.
     table_boxes: list[tuple[float, float, float, float]] = field(default_factory=list)
+    #: Regions offered as tables by detection, including those rejected. A page where many were
+    #: offered and none held up is a page whose rules are drawn but whose text layer does not
+    #: place its words in them; :mod:`markitdown_gui.engine.advisor` reads this to say so.
+    tables_detected: int = 0
 
 
 #: Most tables a page may contribute. A page reporting more than this has almost certainly had
@@ -126,11 +130,13 @@ def extract(page: Page) -> PageContent:
 
     Returns:
         The page's content. Falls back to plain text extraction, and no table bounds, if no
-        table is detected or none converts.
+        table is detected or none converts; the number of regions offered as tables is reported
+        either way.
     """
     tables = _find_tables(page)
     if not tables:
         return PageContent(text=(page.extract_text() or "").strip())
+    detected = len(tables)
 
     parts: list[str] = []
     converted: list[tuple[float, float, float, float]] = []
@@ -163,6 +169,8 @@ def extract(page: Page) -> PageContent:
     if not converted:
         # Every detection was rejected. Plain extraction of the whole page is more faithful
         # than a page reassembled from bands.
-        return PageContent(text=(page.extract_text() or "").strip())
+        return PageContent(text=(page.extract_text() or "").strip(), tables_detected=detected)
 
-    return PageContent(text="\n\n".join(parts).strip(), table_boxes=converted)
+    return PageContent(
+        text="\n\n".join(parts).strip(), table_boxes=converted, tables_detected=detected
+    )

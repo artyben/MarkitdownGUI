@@ -1,4 +1,4 @@
-"""Background conversion of a queue of files.
+"""Background conversion of a queue of files, and background analysis of them.
 
 Tk is not thread-safe, so the worker touches no widget. It posts events to a queue that the
 interface drains on its own thread.
@@ -12,9 +12,12 @@ from __future__ import annotations
 
 import queue
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..engine import advisor
+from ..engine import estimate as estimate_mod
 from ..engine.converter import (
     CollisionPolicy,
     Converter,
@@ -24,7 +27,10 @@ from ..engine.converter import (
 )
 from ..engine.errors import CancelledError, ConversionError
 from ..engine.images import ImageOptions
+from ..engine.wakefulness import keep_awake
 from .models import (
+    AnalysisFinished,
+    AnalysisProgress,
     BatchFinished,
     ConversionEvent,
     FileCancelled,
@@ -117,7 +123,16 @@ class ConversionWorker:
             self._thread.join(timeout=timeout)
 
     def _run(self, items: list[QueueItem], job: ConversionJob) -> None:
-        """Convert every convertible item, posting one event per state change."""
+        """Convert every convertible item, posting one event per state change.
+
+        Held inside :func:`keep_awake` because a batch may run for hours unattended, and a
+        machine that suspends halfway through finishes the run whenever it is next woken.
+        """
+        with keep_awake():
+            self._run_batch(items, job)
+
+    def _run_batch(self, items: list[QueueItem], job: ConversionJob) -> None:
+        """Convert every convertible item."""
         converter = Converter(ocr=job.ocr, images=job.images, output=job.output)
         completed = 0
         failed = 0
@@ -165,6 +180,16 @@ class ConversionWorker:
         """
         index = assignment.index
 
+        # Predicted at the reference rates, not the calibrated ones, so that comparing it with
+        # the real duration measures the machine rather than the correction already applied.
+        try:
+            predicted = estimate_mod.estimate_file(
+                assignment.item.path, job.ocr, job.images
+            ).seconds
+        except Exception:  # noqa: BLE001  (contained: a failed estimate must not stop a file)
+            predicted = 0.0
+        started = time.perf_counter()
+
         def report(stage: str, current: int, page_total: int) -> None:
             self._events.put(
                 FileProgress(index=index, stage=stage, current=current, total=page_total)
@@ -207,4 +232,82 @@ class ConversionWorker:
             notes=list(result.notes),
             position=assignment.position + 1,
             total=assignment.total,
+            seconds=time.perf_counter() - started,
+            predicted_seconds=predicted,
+            used_ocr=result.used_ocr,
+        )
+
+
+class AnalysisWorker:
+    """Runs a document analysis on a background thread.
+
+    Analysis is a separate worker from conversion rather than a mode of it, because the two
+    never run together — the interface's state machine forbids it — and merging them would put
+    two unrelated jobs behind one set of flags. It posts to the same event queue and is
+    cancelled the same way, so the interface treats both alike.
+    """
+
+    def __init__(self, events: queue.Queue[ConversionEvent]) -> None:
+        """Construct the worker.
+
+        Args:
+            events: Queue the worker posts progress and results to.
+        """
+        self._events = events
+        self._cancel = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    @property
+    def is_running(self) -> bool:
+        """Return whether an analysis is currently in progress."""
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self, paths: list[Path], options: advisor.AnalysisOptions) -> None:
+        """Begin examining *paths* on a background thread.
+
+        Args:
+            paths: Documents to examine, in order.
+            options: How to run the analysis.
+        """
+        self._cancel.clear()
+        self._thread = threading.Thread(target=self._run, args=(list(paths), options), daemon=True)
+        self._thread.start()
+
+    def request_cancel(self) -> None:
+        """Ask the analysis to stop at the next document boundary."""
+        self._cancel.set()
+
+    def join(self, timeout: float) -> None:
+        """Wait for the analysis to finish.
+
+        Args:
+            timeout: Longest time to wait, in seconds.
+        """
+        if self._thread is not None:
+            self._thread.join(timeout=timeout)
+
+    def _run(self, paths: list[Path], options: advisor.AnalysisOptions) -> None:
+        """Examine every document, posting progress and then the result."""
+
+        def report(completed: int, total: int) -> None:
+            name = paths[completed - 1].name if completed <= len(paths) else ""
+            self._events.put(AnalysisProgress(completed=completed, total=total, name=name))
+
+        try:
+            advices = advisor.advise_all(
+                paths,
+                options,
+                should_continue=lambda: not self._cancel.is_set(),
+                on_progress=report,
+            )
+        except Exception:  # noqa: BLE001  (contained: a failed analysis must not kill the thread)
+            self._events.put(AnalysisFinished(advices=[], combined=None, cancelled=False))
+            return
+
+        self._events.put(
+            AnalysisFinished(
+                advices=advices,
+                combined=advisor.combine(advices),
+                cancelled=self._cancel.is_set(),
+            )
         )

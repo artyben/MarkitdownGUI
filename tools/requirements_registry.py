@@ -49,6 +49,9 @@ IMG = "tests/test_image_export.py"
 GUI = "tests/test_gui.py"
 SHAPE = "tests/test_output_shaping.py"
 STRESS = "tests/test_stress.py"
+ADV = "tests/test_advisor.py"
+COMPLETE = "tests/test_completeness_and_calibration.py"
+HEADLESS = "tests/test_headless.py"
 
 
 OPERATING_CONSTRAINTS = RequirementGroup(
@@ -220,11 +223,15 @@ OPERATING_CONSTRAINTS = RequirementGroup(
                 "is the only layer able to reach an exception traceback. Redaction combines "
                 "pattern matching against path-shaped text with an explicitly registered set of "
                 "the values in play. Handlers are attached to the root logger, so third-party "
-                "libraries are subject to the same policy."
+                "libraries are subject to the same policy. The document-parsing libraries are "
+                "additionally capped at INFO, because at DEBUG they log the bytes they are "
+                "reading, which is document content that redaction cannot recognise as "
+                "sensitive."
             ),
             implemented_by=("src/markitdown_gui/engine/safelog.py",),
             verified_by=(
                 f"{A3}::test_no_filename_or_content_reaches_the_log_under_full_verbosity",
+                f"{A3}::test_document_parsers_cannot_be_turned_up_to_log_the_document",
                 f"{A3}::test_path_like_text_is_redacted",
                 f"{A3}::test_registered_values_are_redacted_even_when_not_path_shaped",
                 f"{A3}::test_longest_match_wins",
@@ -302,6 +309,32 @@ CONVERSION = RequirementGroup(
                 f"{STRESS}::test_password_protected_pdf_is_identified_as_such",
                 f"{STRESS}::test_password_protected_pdf_with_ocr_also_identified",
                 f"{STRESS}::test_unencrypted_pdf_is_not_misreported_as_encrypted",
+            ),
+        ),
+        Requirement(
+            id="F1.3",
+            statement="Content a conversion could not recover is counted and reported.",
+            mechanism=(
+                "A page whose content is an image yields its running header and nothing else "
+                "when recognition is off, and the output still reads as complete. Such pages "
+                "are counted during assembly and the count is surfaced as a note on the "
+                "result, in the interface, in the front matter and in the headless report. "
+                "Where recognition was off the note names it as the remedy. A page that is "
+                "itself a table is exempt, because it carries no prose and is not a loss."
+            ),
+            implemented_by=(
+                "src/markitdown_gui/engine/completeness.py",
+                "src/markitdown_gui/engine/converter.py",
+            ),
+            verified_by=(
+                f"{COMPLETE}::test_a_scanned_page_among_typeset_ones_is_counted",
+                f"{COMPLETE}::test_the_loss_is_named_in_the_result_notes",
+                f"{COMPLETE}::test_recognition_recovers_the_page_and_the_count_falls",
+                f"{COMPLETE}::test_the_loss_reaches_the_front_matter",
+                f"{COMPLETE}::test_a_running_header_is_not_substantive",
+                f"{COMPLETE}::test_a_text_document_reports_no_empty_pages",
+                f"{COMPLETE}::test_an_occasional_blank_page_is_not_reported",
+                f"{HEADLESS}::test_content_loss_is_reported",
             ),
         ),
         Requirement(
@@ -701,6 +734,165 @@ INTERFACE = RequirementGroup(
 )
 
 
+ADVICE = RequirementGroup(
+    title="Advising on settings",
+    summary=(
+        "Which settings suit a document depends on what is inside it, which the user cannot "
+        "always tell by looking. Analysis inspects a sample of the document and says what it "
+        "found and what follows from it. It recommends and never applies: the settings change "
+        "only when the user asks for them to."
+    ),
+    requirements=[
+        Requirement(
+            id="F7.1",
+            statement="Advice is derived only from the document, and repeats none of its content.",
+            mechanism=(
+                "A sample of pages is examined for the signals the conversion already computes: "
+                "text coverage, ruled tables offered and accepted, figures, vector diagrams and "
+                "numbered sections. The findings state counts and proportions. No text read from "
+                "the document appears in them, so advice may be shown and reported without "
+                "carrying document content with it."
+            ),
+            implemented_by=("src/markitdown_gui/engine/advisor.py",),
+            verified_by=(
+                f"{ADV}::test_the_advice_names_no_document_content",
+                f"{ADV}::test_a_scan_is_recognised_as_one",
+                f"{ADV}::test_a_text_document_is_not_sent_for_recognition",
+                f"{ADV}::test_a_ruled_table_is_reported",
+                f"{ADV}::test_an_unnumbered_document_is_told_headings_would_do_nothing",
+                f"{ADV}::test_a_sound_text_layer_scores_near_one",
+                f"{ADV}::test_a_text_layer_holding_none_of_what_is_printed_scores_zero",
+            ),
+        ),
+        Requirement(
+            id="F7.2",
+            statement="A recommendation is never applied unless the user asks for it.",
+            mechanism=(
+                "Analysis returns a value object. In the interface, Apply sets the controls and "
+                "starts nothing, so the user sees what changed before converting. Headlessly the "
+                "command line is obeyed as written unless ``--auto-settings`` is given, and the "
+                "report then records both the advice and the settings actually used."
+            ),
+            implemented_by=(
+                "src/markitdown_gui/engine/advisor.py",
+                "src/markitdown_gui/gui/advice_panel.py",
+                "src/markitdown_gui/cli.py",
+            ),
+            verified_by=(
+                f"{ADV}::test_advice_does_not_change_the_settings_it_was_given",
+                f"{HEADLESS}::test_advice_is_not_applied_without_being_asked_for",
+                f"{HEADLESS}::test_auto_settings_records_both_the_advice_and_what_was_used",
+            ),
+        ),
+        Requirement(
+            id="F7.3",
+            statement="Analysing a document writes nothing.",
+            mechanism=(
+                "Analysis reads the document and returns a value held in memory. The only file "
+                "it can produce is the JSON report, and only where the user names one."
+            ),
+            implemented_by=("src/markitdown_gui/engine/advisor.py",),
+            verified_by=(
+                f"{ADV}::test_analysis_writes_nothing",
+                f"{HEADLESS}::test_analysis_converts_nothing",
+            ),
+        ),
+        Requirement(
+            id="F7.4",
+            statement="A document that cannot be examined does not stop the rest being examined.",
+            mechanism=(
+                "A failure to open a document is reported as the reason conversion would give, "
+                "so the user is not told two different things about one file. A page that cannot "
+                "be examined reduces the sample rather than failing the analysis."
+            ),
+            implemented_by=("src/markitdown_gui/engine/advisor.py",),
+            verified_by=(
+                f"{ADV}::test_a_damaged_document_reports_the_reason_conversion_would",
+                f"{ADV}::test_one_unreadable_document_does_not_stop_a_batch",
+                f"{ADV}::test_an_unsupported_file_says_so_rather_than_guessing",
+            ),
+        ),
+        Requirement(
+            id="F7.5",
+            statement="A long analysis can be stopped.",
+            mechanism=(
+                "Cancellation is checked between documents, and the interface locks and unlocks "
+                "through the same state machine a conversion uses."
+            ),
+            implemented_by=(
+                "src/markitdown_gui/engine/advisor.py",
+                "src/markitdown_gui/gui/worker.py",
+            ),
+            verified_by=(f"{ADV}::test_an_analysis_can_be_stopped",),
+        ),
+    ],
+)
+
+
+HEADLESS_OPERATION = RequirementGroup(
+    title="Operation without the interface",
+    summary=(
+        "The software is a desktop program, and until a scripted entry point existed that was "
+        "the only way to drive it. Headless mode adds an entry point and not a capability: the "
+        "same engine, the same converter allow-list, the same egress guard and the same logging "
+        "policy."
+    ),
+    requirements=[
+        Requirement(
+            id="F8.1",
+            statement="Documents can be converted without the interface, with the same options.",
+            mechanism=(
+                "A command line mirroring the interface's options runs the same engine. A "
+                "failure in one file is recorded and the run continues, as it does in the "
+                "interface. The built application dispatches to it when the command line asks "
+                "for it, so no window is created where there is no desktop."
+            ),
+            implemented_by=("src/markitdown_gui/cli.py", "packaging/launcher.py"),
+            verified_by=(
+                f"{HEADLESS}::test_a_file_converts_and_is_written",
+                f"{HEADLESS}::test_a_failed_file_does_not_stop_the_run",
+                f"{HEADLESS}::test_asking_for_nothing_is_a_usage_error",
+                f"{HEADLESS}::test_a_missing_source_is_reported_rather_than_crashing",
+                f"{HEADLESS}::test_a_folder_with_nothing_convertible_says_so",
+                f"{HEADLESS}::test_converting_and_analysing_at_once_is_refused",
+            ),
+            other_evidence=(
+                "The installed application's self-check converts and analyses a document "
+                "through the headless entry point, so the path is verified on the built "
+                "artefact and not only in source."
+            ),
+        ),
+        Requirement(
+            id="F8.2",
+            statement="A run reports in a form a pipeline can read what it did and what it lost.",
+            mechanism=(
+                "A JSON report records the settings used, each file's outcome with a typed "
+                "failure reason, and the count of pages that produced no text. Exit status "
+                "distinguishes complete success, partial failure, a usage error and nothing to "
+                "do."
+            ),
+            implemented_by=("src/markitdown_gui/cli.py",),
+            verified_by=(
+                f"{HEADLESS}::test_the_report_records_what_was_done",
+                f"{HEADLESS}::test_a_failure_is_reported_by_kind",
+                f"{HEADLESS}::test_content_loss_is_reported",
+                f"{HEADLESS}::test_the_analysis_report_carries_the_recommendation",
+            ),
+        ),
+        Requirement(
+            id="F8.3",
+            statement="An interrupted run can be continued rather than repeated.",
+            mechanism=(
+                "``--resume`` skips files whose output is already present. Output is written as "
+                "each file completes, so a run stopped at nine tenths keeps nine tenths."
+            ),
+            implemented_by=("src/markitdown_gui/cli.py",),
+            verified_by=(f"{HEADLESS}::test_resume_skips_what_is_already_converted",),
+        ),
+    ],
+)
+
+
 ROBUSTNESS = RequirementGroup(
     title="Robustness",
     summary=(
@@ -777,6 +969,8 @@ GROUPS: tuple[RequirementGroup, ...] = (
     OPERATING_CONSTRAINTS,
     CONVERSION,
     INGESTION,
+    ADVICE,
+    HEADLESS_OPERATION,
     INTERFACE,
     ROBUSTNESS,
 )

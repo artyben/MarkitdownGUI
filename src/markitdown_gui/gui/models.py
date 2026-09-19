@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
+from ..engine.advisor import Advice, Recommendation
+
 #: Window and dialog title.
 APP_TITLE = "MarkItDown GUI"
 
@@ -98,6 +100,12 @@ class FileConverted:
     notes: list[str] = field(default_factory=list)
     position: int = 0
     total: int = 0
+    #: Seconds the conversion took, and what the estimator predicted at the reference rates.
+    #: Compared afterwards to keep estimates honest on this machine.
+    seconds: float = 0.0
+    predicted_seconds: float = 0.0
+    #: Whether recognition contributed, which decides which factor the observation updates.
+    used_ocr: bool = False
 
 
 @dataclass(frozen=True)
@@ -118,6 +126,26 @@ class FileCancelled:
 
 
 @dataclass(frozen=True)
+class AnalysisProgress:
+    """One document has been examined during an analysis."""
+
+    completed: int
+    total: int
+    name: str
+
+
+@dataclass(frozen=True)
+class AnalysisFinished:
+    """An analysis has ended, whether by completion or cancellation."""
+
+    #: One piece of advice per document examined.
+    advices: list[Advice] = field(default_factory=list)
+    #: The single recommendation covering the whole batch, which is what Apply would set.
+    combined: Recommendation | None = None
+    cancelled: bool = False
+
+
+@dataclass(frozen=True)
 class BatchFinished:
     """The batch has ended, whether by completion or cancellation."""
 
@@ -130,6 +158,8 @@ class BatchFinished:
 #: Any message the worker may send to the interface.
 ConversionEvent = (
     EstimateReady
+    | AnalysisProgress
+    | AnalysisFinished
     | FileStarted
     | FileProgress
     | FileConverted

@@ -25,8 +25,8 @@ from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
+from . import completeness, headings
 from . import coverage as coverage_mod
-from . import headings
 from . import images as images_mod
 from .coverage import Coverage, PageAnalysis
 from .errors import (
@@ -125,6 +125,10 @@ class ConversionResult:
     figures_ocred: int = 0
     #: Number of images recognised as tables.
     tables_recognised: int = 0
+    #: Pages that produced no usable text. Where recognition was off these are pages whose
+    #: content is an image, and their content is missing from the output without anything else
+    #: saying so. See :mod:`markitdown_gui.engine.completeness`.
+    pages_without_text: int = 0
     #: Whether recognition contributed any content.
     used_ocr: bool = False
     #: Number of image files written.
@@ -368,6 +372,8 @@ class Converter:
             lines.append(f"pages_recognised: {result.pages_ocred}")
         if result.tables_recognised:
             lines.append(f"tables_recognised: {result.tables_recognised}")
+        if result.pages_without_text:
+            lines.append(f"pages_without_text: {result.pages_without_text}")
         if result.images_exported:
             lines.append(f"figures_exported: {result.images_exported}")
         lines.append("---")
@@ -458,7 +464,20 @@ class Converter:
                 raise NoTextLayerError(filename=path.name)
             raise EmptyDocumentError(filename=path.name)
 
-        return ConversionResult(markdown=markdown, pages_total=len(analyses))
+        # This route is the silent-loss case itself. A document that is wholly scan raises
+        # above and is impossible to miss; a document of typeset pages with a scanned appendix
+        # converts, looks complete, and is missing the appendix. So the count belongs here at
+        # least as much as on the recognition route.
+        result = ConversionResult(markdown=markdown, pages_total=len(analyses))
+        result.pages_without_text = sum(
+            1 for analysis in analyses if completeness.is_thin(analysis.text)
+        )
+        shortfall = completeness.describe(
+            result.pages_without_text, result.pages_total, recognition=self.ocr.enabled
+        )
+        if shortfall:
+            result.notes.append(shortfall)
+        return result
 
     def _convert_pdf_pages(
         self,
@@ -492,6 +511,8 @@ class Converter:
                 report("Converting", analysis.page_number, len(analyses))
                 blocks = self._convert_pdf_page(analysis, context, cancellation)
                 parts.append((analysis.page_number, analysis.text, blocks))
+                if completeness.is_thin(analysis.text + " " + blocks):
+                    result.pages_without_text += 1
         finally:
             document.close()
 
@@ -503,6 +524,11 @@ class Converter:
             result.notes.append(f"OCR applied to {result.pages_ocred} page(s)")
         if result.figures_ocred:
             result.notes.append(f"OCR applied to {result.figures_ocred} embedded image(s)")
+        shortfall = completeness.describe(
+            result.pages_without_text, result.pages_total, recognition=self.ocr.enabled
+        )
+        if shortfall:
+            result.notes.append(shortfall)
         self._finish_export(result)
         result.markdown = markdown
         return result

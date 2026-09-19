@@ -7,8 +7,13 @@ registered with it once.
 
 States::
 
-    IDLE -> RUNNING -> IDLE
-                    -> CANCELLING -> IDLE
+    IDLE -> RUNNING   -> IDLE
+                      -> CANCELLING -> IDLE
+         -> ANALYSING -> IDLE
+                      -> CANCELLING -> IDLE
+
+Analysis locks the interface exactly as conversion does, and is cancelled the same way. It is a
+distinct state only because the interface says something different while it is running.
 """
 
 from __future__ import annotations
@@ -26,6 +31,8 @@ class UiState(Enum):
     IDLE = auto()
     #: Conversion running; controls locked and Cancel available.
     RUNNING = auto()
+    #: Analysis running; controls locked and Cancel available.
+    ANALYSING = auto()
     #: Cancellation requested; controls locked and Cancel no longer available.
     CANCELLING = auto()
 
@@ -59,19 +66,23 @@ class StateMachine:
 
     @property
     def is_busy(self) -> bool:
-        """Return whether a conversion is running or being cancelled."""
-        return self._state in (UiState.RUNNING, UiState.CANCELLING)
+        """Return whether work is running or being cancelled."""
+        return self._state in (UiState.RUNNING, UiState.ANALYSING, UiState.CANCELLING)
 
     def to_running(self) -> None:
         """Enter the running state, locking the interface."""
         self._set(UiState.RUNNING)
 
+    def to_analysing(self) -> None:
+        """Enter the analysing state, locking the interface."""
+        self._set(UiState.ANALYSING)
+
     def to_cancelling(self) -> None:
         """Enter the cancelling state.
 
-        Ignored unless currently running, so a repeated Cancel is harmless.
+        Ignored unless work is under way, so a repeated Cancel is harmless.
         """
-        if self._state is UiState.RUNNING:
+        if self._state in (UiState.RUNNING, UiState.ANALYSING):
             self._set(UiState.CANCELLING)
 
     def to_idle(self) -> None:
@@ -86,9 +97,9 @@ class StateMachine:
         for widget in self._lockable:
             _set_enabled(widget, enabled=not locked)
 
-        # Cancel is available while running, but not once cancellation is already under way.
+        # Cancel is available while work runs, but not once cancellation is already under way.
         for widget in self._cancel_widgets:
-            _set_enabled(widget, enabled=state is UiState.RUNNING)
+            _set_enabled(widget, enabled=state in (UiState.RUNNING, UiState.ANALYSING))
 
         if self._on_change:
             self._on_change(state)

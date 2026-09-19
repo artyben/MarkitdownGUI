@@ -1,6 +1,6 @@
 # MarkItDown GUI — Compliance Pack
 
-**Product:** MarkItDown GUI 0.3.0 · **Date:** 17 September 2026
+**Product:** MarkItDown GUI 0.4.0 · **Date:** 19 September 2026
 **Audience:** information security, application approval and compliance reviewers.
 
 This pack states what the application does, what it does not do, and for each claim the evidence
@@ -60,6 +60,15 @@ images (`.png`, `.jpg`, `.tiff`, `.bmp`, `.gif`).
 **Output.** One Markdown file per input, written to a folder the user selects. Optionally, and off
 by default, a sidecar folder beside it containing the document's figures as image files, so a
 diagram can be passed to an AI tool intact rather than reduced to the text of its labels (§5.4).
+
+**Analysis before conversion.** The application can examine a sample of a document and recommend
+the settings that suit it, reporting what it observed. It recommends and never applies. Analysis
+reads the document and writes nothing; its findings state page counts and proportions and repeat
+no content from inside the document (§5.5).
+
+**Operation without the interface.** The same executable can be driven from a command line, for
+use as a step in a document pipeline. This adds an entry point and not a capability: the same
+engine, the same converter allow-list, the same network block and the same logging policy (§5.6).
 
 **Upstream provenance.** Built on `microsoft/markitdown`, MIT licensed, © Microsoft Corporation.
 
@@ -170,11 +179,21 @@ Control 3 covers `socket.socket.connect`, `connect_ex` and `sendto`, and `socket
 `getaddrinfo` and `gethostbyname`. The tests exercise it through raw sockets, DNS resolution, UDP,
 and the `requests` and `urllib` libraries.
 
-Loopback (`127.0.0.1`) is permitted by design. Windows implements `socketpair()` using a loopback
-connection, and blocking it would break standard library machinery, including the process pool used
-for OCR. A loopback connection cannot carry data off the device, so the guarantee is unaffected.
-`test_loopback_is_permitted` asserts that it remains available, so the permission is explicit rather
-than incidental.
+Loopback (`127.0.0.1`) is permitted by design, and a loopback connection cannot carry data off the
+device, so the guarantee is unaffected either way. The permission is a precaution rather than a
+necessity: Windows implements `socketpair()` over a loopback TCP connection, and standard library
+machinery can reach for it without the application asking, so blocking loopback would risk breaking
+that for no security gain. `test_loopback_is_permitted` asserts that it remains available, so the
+permission is explicit rather than incidental.
+
+**Correction, 19 September 2026.** This paragraph previously justified the permission by naming
+"the process pool used for OCR". No process pool exists in this software and none ever did; the
+claim was carried over from a design note. The reasoning has been restated above without it, and
+the question was then settled by measurement rather than by argument: instrumenting
+`socket.socketpair` and `socket.socket.connect` across start-up, a conversion and construction of
+the recogniser recorded **no loopback use by any component of this application**. The permission is
+held open for the standard library's benefit, not this software's. See also the correction to
+§3.3 of the specification, which described the same non-existent mechanism.
 
 ### 4.3 Recorded incidents
 
@@ -294,6 +313,38 @@ Markdown and referenced from it.
   model is involved (§11).
 
 The feature is covered by 35 tests in `tests/test_image_export.py`.
+
+### 5.5 Analysis
+
+Analysis inspects a document in order to recommend settings. It has no write path at all: it opens
+the document, samples pages, and returns a value held in memory. The one file it can produce is
+the JSON report of a headless analysis, written only to a path the user names on the command line.
+`test_analysis_writes_nothing` asserts that analysing a set of documents leaves the file system
+unchanged.
+
+Its findings are counts and proportions — pages examined, pages without a text layer, tables found,
+sections numbered — and never text taken from the document.
+`test_the_advice_names_no_document_content` asserts this against a document with distinctive
+content.
+
+Judging whether an existing text layer is sound requires recognising a few pages and comparing the
+result with the text already present. That comparison happens in memory and is reduced to a single
+proportion; neither text is retained.
+
+### 5.6 Operation without the interface
+
+The command-line entry point runs the same engine under the same controls, so §4 and this section
+apply to it unchanged. Two points are specific to it.
+
+**Console output is not a log.** The command prints filenames and progress to the console, exactly
+as the interface shows them on screen. §6 governs what is written to a *log file*, and is
+unaffected. A caller redirecting console output to a file is making that choice for themselves, as
+they would with any command-line program, and it is theirs to control.
+
+**The JSON report.** Written only where the caller names a path. It records the settings used, each
+file's outcome and typed failure reason, the count of pages that produced no text, and the advice
+where analysis chose the settings. It carries file paths, because a pipeline must know which file
+an outcome belongs to, and no document content.
 
 ---
 

@@ -193,7 +193,7 @@ def plan_regions(image_boxes: list[Box], diagram_boxes: list[Box]) -> list[Regio
     return regions
 
 
-def _classify(char_count: int) -> Coverage:
+def classify(char_count: int) -> Coverage:
     """Classify a page by the number of characters extracted from it."""
     if char_count >= HIGH_CHAR_THRESHOLD:
         return Coverage.HIGH
@@ -202,7 +202,7 @@ def _classify(char_count: int) -> Coverage:
     return Coverage.MIXED
 
 
-def _image_boxes(page: Page) -> list[tuple[float, float, float, float]]:
+def image_boxes(page: Page) -> list[tuple[float, float, float, float]]:
     """Return the bounding boxes of image objects on *page*, excluding small decorations."""
     boxes: list[tuple[float, float, float, float]] = []
     for image in page.images or []:
@@ -355,7 +355,7 @@ def text_density(page: Page, box: Box) -> float:
     return min(1.0, covered / area)
 
 
-def _keep_diagram(page: Page, box: Box, table_boxes: list[Box]) -> bool:
+def keep_diagram(page: Page, box: Box, table_boxes: list[Box]) -> bool:
     """Return whether a detected diagram region is worth keeping.
 
     Vector clustering finds shapes, and a page's prose and its tables are surrounded by shapes
@@ -425,7 +425,7 @@ def analyse_pdf(
                     [
                         box
                         for box in diagram_boxes(page)
-                        if _keep_diagram(page, box, content.table_boxes)
+                        if keep_diagram(page, box, content.table_boxes)
                     ]
                     if detect_diagrams
                     else []
@@ -434,8 +434,8 @@ def analyse_pdf(
                     PageAnalysis(
                         page_number=index + 1,
                         char_count=char_count,
-                        coverage=_classify(char_count),
-                        image_boxes=_image_boxes(page),
+                        coverage=classify(char_count),
+                        image_boxes=image_boxes(page),
                         text=content.text.strip(),
                         diagram_boxes=diagrams,
                         table_boxes=content.table_boxes,

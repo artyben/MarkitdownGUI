@@ -18,6 +18,8 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import calibration
+from .calibration import Calibration
 from .converter import IMAGE_EXTENSIONS, UNSUPPORTED_EXTENSIONS, OcrOptions
 from .images import ImageOptions
 from .safelog import get_logger
@@ -354,7 +356,11 @@ def estimate_file(
 
 
 def estimate_batch(
-    paths: list[Path], options: OcrOptions, images: ImageOptions | None = None
+    paths: list[Path],
+    options: OcrOptions,
+    images: ImageOptions | None = None,
+    *,
+    machine: Calibration | None = None,
 ) -> Estimate:
     """Estimate conversion time for a set of files, including one-off model loading.
 
@@ -362,9 +368,12 @@ def estimate_batch(
         paths: Files to estimate.
         options: Recognition settings.
         images: Image handling settings. Defaults to placeholder handling.
+        machine: What has been learned about this machine's speed. The reference rates were
+            measured on one desktop, and a laptop is slower by a margin its specification does
+            not reveal. Defaults to the reference machine.
 
     Returns:
-        The predicted work for the whole set.
+        The predicted work for the whole set, scaled to this machine.
     """
     sample = len(paths) <= SAMPLING_FILE_LIMIT
     total = Estimate(seconds=0.0)
@@ -376,6 +385,9 @@ def estimate_batch(
 
     if options.enabled and (total.ocr_pages or total.figures):
         total.seconds += STARTUP_SECONDS
+
+    used_ocr = bool(options.enabled and (total.ocr_pages or total.figures))
+    total.seconds = calibration.apply(total.seconds, machine or Calibration(), used_ocr=used_ocr)
     return total
 
 

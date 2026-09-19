@@ -12,6 +12,7 @@ This is the evidence cited in the compliance pack for the logging policy.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterator
 from contextlib import suppress
 from pathlib import Path
@@ -139,7 +140,14 @@ def test_no_filename_or_content_reaches_the_log_under_full_verbosity(
         assert name not in text, f"File name '{name}' reached the log"
 
     # Nothing that looks like a Windows path may appear either.
-    assert ":\\" not in text.replace(safelog.REDACTED, ""), "A Windows path reached the log"
+    #
+    # Matched as a drive letter rather than as the bare substring ":\\". The bare substring
+    # produced an intermittent false positive roughly one run in five: at DEBUG the parsers log
+    # raw PDF bytes, whose repr contains ":\\" whenever the document happens to hold the byte
+    # pair, and the fixture PDFs differ every run because they embed a timestamp. The failure
+    # was in the assertion, not in the redaction.
+    remaining = text.replace(safelog.REDACTED, "")
+    assert not re.search(r"[A-Za-z]:\\[\w .-]{3,}", remaining), "A Windows path reached the log"
 
 
 def test_exception_tracebacks_are_redacted(tmp_path: Path) -> None:
@@ -180,3 +188,20 @@ def test_third_party_loggers_are_captured(tmp_path: Path) -> None:
     text = _all_log_text(log_dir)
     assert "Confidential" not in text
     assert "Users" not in text
+
+
+def test_document_parsers_cannot_be_turned_up_to_log_the_document(tmp_path: Path) -> None:
+    """At DEBUG the PDF parser logs the bytes it is reading, which is the document itself.
+
+    Redaction cannot catch that: those bytes are not path-shaped and are not registered values.
+    The parsers are therefore capped at INFO whatever verbosity the application is set to, and
+    this asserts that raising the application's level does not raise theirs with it.
+    """
+    safelog.configure_logging(enabled=True, log_dir=tmp_path, level=logging.DEBUG)
+
+    assert logging.getLogger().level == logging.DEBUG, "The application was asked for DEBUG"
+    for name in ("pdfminer", "pdfplumber", "PIL"):
+        assert logging.getLogger(name).level == logging.INFO, (
+            f"{name} would log document content at DEBUG"
+        )
+    assert not logging.getLogger("pdfminer.psparser").isEnabledFor(logging.DEBUG)

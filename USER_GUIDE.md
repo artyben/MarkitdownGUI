@@ -37,6 +37,47 @@ written to your output folder. Click any completed file in the list to view it a
 
 ---
 
+## Not sure which options to use? Click Analyse first
+
+The right options depend on what is inside your documents, and that is not always something you
+can tell by opening them. A 200-page standard can have a dozen scanned pages in an appendix, and
+converting it with the wrong settings loses exactly those pages while the output still looks
+complete.
+
+**Analyse first** looks at a sample of each document and tells you what it found:
+
+> **Analysis of 8 documents · 480 of 5,168 pages examined**
+>
+> !! About 7% of pages have little or no text layer — roughly 360 of 5,168. Converting without
+> recognition would lose them, and the output would not look incomplete.
+> · 36 ruled tables found in the pages examined.
+> · The document numbers its sections — roughly 312 of them.
+>
+> Recommended: recognition auto · tables · page markers · headings
+> Estimated: about 1 hour as recommended, about 30 minutes as currently set
+
+**It never changes anything on its own.** If you agree, click **Apply recommendation** and the
+options are set for you — but the conversion does not start, so you can look at what changed and
+adjust it. **Dismiss** closes the panel and changes nothing.
+
+It is worth doing before any long job. Analysing even a large library takes well under a minute,
+against an hour or more for the conversion itself, and the panel tells you what the conversion
+will cost both ways before you commit to either.
+
+**What it can tell you:**
+
+| It says | It means |
+|---|---|
+| Most pages have no text layer | The document is a scan. Without OCR it converts to almost nothing |
+| Some pages have little or no text layer | There are scanned pages mixed in. This is the one that loses content quietly |
+| The text layer disagrees with the pages | Someone ran OCR on this years ago and the result was poor. **Force** mode will read it again |
+| Ruled regions offered as tables, few held up | The tables are drawn but the text is not inside them. OCR will recover them from the page image |
+| Vector diagrams found | Export images, so the diagrams survive as pictures |
+| Sections numbered | Turn on heading inference; the output will have real structure |
+| Nothing numbered | Heading inference would do nothing, so leave it off |
+
+---
+
 ## The options
 
 ### Enable OCR
@@ -146,6 +187,23 @@ OCR is the slow part, at about a second per page. Documents that already contain
 almost instantly. If a job is going to be long, start it and leave it — you can cancel at any
 point and keep whatever has finished.
 
+**These figures were measured on a desktop machine.** A work laptop is commonly **two to three
+times slower** on a long job, because it cannot hold its peak speed for an hour and because
+corporate virus scanning inspects everything written. The application learns this: after your
+first few conversions the estimate is corrected to what your own machine actually did, so it
+becomes more accurate the more you use it.
+
+### Leaving a long job running
+
+While a conversion is running, the application asks Windows not to put the machine to sleep on
+its idle timer. **It cannot stop everything** — closing the lid, or a company policy that forces
+the machine to sleep, will still interrupt it. For an overnight job, leave the machine plugged in
+and open.
+
+If a long job is interrupted, you do not have to start again. Set *If a file already exists* to
+**skip** and run it again: everything already converted is left alone and only the remainder is
+done.
+
 ---
 
 ## What it can convert
@@ -188,6 +246,12 @@ not preserved. The text and structure are what carry over.
 
 One file failing never stops the rest of the batch.
 
+**The output looks complete but something is missing.** If a document had scanned pages and OCR
+was off, those pages convert to nothing and the rest reads normally. The application now tells
+you when this happens — look for a message like *"195 of 982 pages produced no text"* beside the
+file in the list. Turn on **Enable OCR** and convert again. Clicking **Analyse first** before you
+start warns you of this in advance.
+
 **Nothing appears to happen when converting a large scan.** Check the progress bar — OCR on a long
 document takes minutes. The page counter shows it is working.
 
@@ -202,3 +266,27 @@ document takes minutes. The page counter shows it is working.
   never written to any log.
 - **Nothing is installed system-wide.** Everything lives in your own user profile and can be
   removed from *Settings → Apps*.
+
+---
+
+## Running it without the window
+
+The application can also be driven from a command line, for anyone who wants to convert a library
+overnight or make conversion part of an automated process. It runs the same conversion, with the
+same options and the same privacy guarantees.
+
+```
+MarkItDownGUI.exe --convert "D:\Documents" --output "D:\Converted" --report run.json
+MarkItDownGUI.exe --analyse "D:\Documents"
+```
+
+Useful options:
+
+| Option | What it does |
+|---|---|
+| `--auto-settings` | Analyse first and use the settings suggested |
+| `--resume` | Skip files already converted, to continue an interrupted run |
+| `--report <file>` | Write a machine-readable record of what was converted and what was lost |
+| `--help` | List every option |
+
+Run `MarkItDownGUI.exe --help` for the full list; every option in the window has an equivalent.

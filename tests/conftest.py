@@ -30,6 +30,55 @@ def _bootstrap_engine() -> None:
     bootstrap(diagnostics=False)
 
 
+def _write_mixed_pages(root: Path) -> None:
+    """Write a PDF of typeset pages with one scanned page among them.
+
+    The silent-loss case, and the one the content-loss count exists for. A document that is
+    wholly scan raises when recognition is off, so it is not this case: here the document
+    converts, looks complete, and is quietly missing a page.
+
+    Args:
+        root: Corpus directory to write into.
+    """
+    import cv2  # noqa: PLC0415  (deferred: heavy fixture dependency)
+    from fpdf import FPDF  # noqa: PLC0415  (deferred: heavy fixture dependency)
+
+    page = np.full((1100, 850, 3), 255, dtype=np.uint8)
+    y = 140
+    for line in ("APPENDIX B", "Reproduced from the original.", "Tolerance 0.25 mm maximum"):
+        cv2.putText(page, line, (60, y), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (10, 10, 10), 2)
+        y += 90
+    inserted = root / "_inserted.png"
+    cv2.imwrite(str(inserted), page)
+
+    pdf = FPDF(unit="pt", format=(612, 792))
+    pdf.add_page()
+    pdf.set_font("helvetica", size=11)
+    for _ in range(6):
+        pdf.multi_cell(
+            0,
+            14,
+            "The assembly shall be inspected before despatch and the result recorded in the "
+            "register held by the supervising engineer.",
+            new_x="LMARGIN",
+            new_y="NEXT",
+        )
+    pdf.add_page()
+    pdf.image(str(inserted), x=0, y=0, w=612, h=792)
+    pdf.add_page()
+    pdf.set_font("helvetica", size=11)
+    for _ in range(6):
+        pdf.multi_cell(
+            0,
+            14,
+            "Records are retained for six years from the date of despatch.",
+            new_x="LMARGIN",
+            new_y="NEXT",
+        )
+    pdf.output(str(root / "mixed_pages.pdf"))
+    inserted.unlink()
+
+
 @pytest.fixture(scope="session")
 def corpus(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A small corpus covering every interesting conversion path."""
@@ -140,6 +189,8 @@ def corpus(tmp_path_factory: pytest.TempPathFactory) -> Path:
     pdf.image(str(scan), x=0, y=0, w=612, h=792)
     pdf.output(str(root / "scanned.pdf"))
     scan.unlink()
+
+    _write_mixed_pages(root)
 
     # --- image of a table ---
     table = np.full((420, 900, 3), 255, dtype=np.uint8)

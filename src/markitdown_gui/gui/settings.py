@@ -75,6 +75,11 @@ class Settings:
     window_height: int = _DEFAULT_HEIGHT
     #: Whether diagnostics are written. Disabled by default.
     diagnostics: bool = False
+    #: How much slower this machine is than the one the estimator's rates were measured on, for
+    #: text extraction and for recognition. Learned from completed conversions; see
+    #: :mod:`markitdown_gui.engine.calibration`. A speed, not a document: no file identity.
+    speed_text: float = 1.0
+    speed_recognition: float = 1.0
 
     @classmethod
     def load(cls) -> Settings:

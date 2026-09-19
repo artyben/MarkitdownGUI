@@ -9,16 +9,16 @@ from the suite, so a renamed or deleted test breaks the build rather than leavin
 requirement apparently verified by a test that no longer runs.
 `tools/build_release.py` regenerates it and fails if the committed copy is out of date.
 
-**Generated:** 17 September 2026
+**Generated:** 19 September 2026
 
 ## Summary
 
 | Measure | Count |
 |---|---|
-| Requirements | 36 |
-| Test cases in the suite | 213 |
-| Distinct test functions | 176 |
-| Test functions cited as evidence | 171 |
+| Requirements | 45 |
+| Test cases in the suite | 280 |
+| Distinct test functions | 243 |
+| Test functions cited as evidence | 206 |
 
 The case count exceeds the function count because some tests run once per input format.
 Tests not cited here verify behaviour at a finer grain than a requirement statement, or
@@ -38,10 +38,11 @@ requirement is broken.
 | A2.3 | Temporary working files never outlive the conversion that created them. | 5 |
 | A2.4 | No record of which documents were converted is retained. | 1 |
 | A3.1 | Diagnostics are disabled unless the user enables them. | 1 |
-| A3.2 | No file name, path or document content is written to a log, at any level, whether or not diagnostics are enabled. | 9 |
+| A3.2 | No file name, path or document content is written to a log, at any level, whether or not diagnostics are enabled. | 10 |
 | A4.1 | The application installs and runs without administrator rights. | see below |
 | F1.1 | Documents in the supported formats convert to Markdown. | 8 |
 | F1.2 | Every failure is reported in terms the user can act on. | 8 |
+| F1.3 | Content a conversion could not recover is counted and reported. | 8 |
 | F2.1 | Scanned documents, which carry no text, are converted to readable text. | 2 |
 | F2.2 | Recognition never degrades what extraction already produced. | 7 |
 | F2.3 | A table that exists only as an image becomes a Markdown table. | 8 |
@@ -55,6 +56,14 @@ requirement is broken.
 | F6.3 | A converted document can carry its own provenance. | 2 |
 | F6.4 | A long document can be divided, and several short ones combined, to suit an upload limit. | 7 |
 | F6.5 | Every ingestion setting is reachable, persistent and locked during a run. | 3 |
+| F7.1 | Advice is derived only from the document, and repeats none of its content. | 7 |
+| F7.2 | A recommendation is never applied unless the user asks for it. | 3 |
+| F7.3 | Analysing a document writes nothing. | 2 |
+| F7.4 | A document that cannot be examined does not stop the rest being examined. | 3 |
+| F7.5 | A long analysis can be stopped. | 1 |
+| F8.1 | Documents can be converted without the interface, with the same options. | 6 |
+| F8.2 | A run reports in a form a pipeline can read what it did and what it lost. | 4 |
+| F8.3 | An interrupted run can be continued rather than repeated. | 1 |
 | F4.1 | The user is told what will happen before committing to a conversion. | 12 |
 | F4.2 | The interface cannot be changed while a conversion is running. | 1 |
 | F4.3 | Progress is reported, and a conversion can be stopped without losing work. | 6 |
@@ -181,13 +190,14 @@ Logging is routed to a null handler by default. No file is created anywhere unti
 
 ### A3.2 — No file name, path or document content is written to a log, at any level, whether or not diagnostics are enabled.
 
-Two independent layers. A filter rewrites the message and its arguments before any handler formats them; a formatter redacts the fully formatted record, which is the only layer able to reach an exception traceback. Redaction combines pattern matching against path-shaped text with an explicitly registered set of the values in play. Handlers are attached to the root logger, so third-party libraries are subject to the same policy.
+Two independent layers. A filter rewrites the message and its arguments before any handler formats them; a formatter redacts the fully formatted record, which is the only layer able to reach an exception traceback. Redaction combines pattern matching against path-shaped text with an explicitly registered set of the values in play. Handlers are attached to the root logger, so third-party libraries are subject to the same policy. The document-parsing libraries are additionally capped at INFO, because at DEBUG they log the bytes they are reading, which is document content that redaction cannot recognise as sensitive.
 
 **Implemented in:** `src/markitdown_gui/engine/safelog.py`
 
 **Verified by:**
 
 - `tests/test_compliance_a3_logging.py::test_no_filename_or_content_reaches_the_log_under_full_verbosity`
+- `tests/test_compliance_a3_logging.py::test_document_parsers_cannot_be_turned_up_to_log_the_document`
 - `tests/test_compliance_a3_logging.py::test_path_like_text_is_redacted`
 - `tests/test_compliance_a3_logging.py::test_registered_values_are_redacted_even_when_not_path_shaped`
 - `tests/test_compliance_a3_logging.py::test_longest_match_wins`
@@ -242,6 +252,23 @@ Each failure mode raises a distinct typed error carrying a message for display. 
 - `tests/test_stress.py::test_password_protected_pdf_is_identified_as_such`
 - `tests/test_stress.py::test_password_protected_pdf_with_ocr_also_identified`
 - `tests/test_stress.py::test_unencrypted_pdf_is_not_misreported_as_encrypted`
+
+### F1.3 — Content a conversion could not recover is counted and reported.
+
+A page whose content is an image yields its running header and nothing else when recognition is off, and the output still reads as complete. Such pages are counted during assembly and the count is surfaced as a note on the result, in the interface, in the front matter and in the headless report. Where recognition was off the note names it as the remedy. A page that is itself a table is exempt, because it carries no prose and is not a loss.
+
+**Implemented in:** `src/markitdown_gui/engine/completeness.py`, `src/markitdown_gui/engine/converter.py`
+
+**Verified by:**
+
+- `tests/test_completeness_and_calibration.py::test_a_scanned_page_among_typeset_ones_is_counted`
+- `tests/test_completeness_and_calibration.py::test_the_loss_is_named_in_the_result_notes`
+- `tests/test_completeness_and_calibration.py::test_recognition_recovers_the_page_and_the_count_falls`
+- `tests/test_completeness_and_calibration.py::test_the_loss_reaches_the_front_matter`
+- `tests/test_completeness_and_calibration.py::test_a_running_header_is_not_substantive`
+- `tests/test_completeness_and_calibration.py::test_a_text_document_reports_no_empty_pages`
+- `tests/test_completeness_and_calibration.py::test_an_occasional_blank_page_is_not_reported`
+- `tests/test_headless.py::test_content_loss_is_reported`
 
 ### F2.1 — Scanned documents, which carry no text, are converted to readable text.
 
@@ -444,6 +471,115 @@ Each is a control in the interface, saved with the other preferences and registe
 - `tests/test_gui.py::test_ingestion_options_are_persisted`
 - `tests/test_gui.py::test_ingestion_options_reach_the_engine`
 - `tests/test_gui.py::test_ingestion_options_lock_during_conversion`
+
+## Advising on settings
+
+Which settings suit a document depends on what is inside it, which the user cannot always tell by looking. Analysis inspects a sample of the document and says what it found and what follows from it. It recommends and never applies: the settings change only when the user asks for them to.
+
+### F7.1 — Advice is derived only from the document, and repeats none of its content.
+
+A sample of pages is examined for the signals the conversion already computes: text coverage, ruled tables offered and accepted, figures, vector diagrams and numbered sections. The findings state counts and proportions. No text read from the document appears in them, so advice may be shown and reported without carrying document content with it.
+
+**Implemented in:** `src/markitdown_gui/engine/advisor.py`
+
+**Verified by:**
+
+- `tests/test_advisor.py::test_the_advice_names_no_document_content`
+- `tests/test_advisor.py::test_a_scan_is_recognised_as_one`
+- `tests/test_advisor.py::test_a_text_document_is_not_sent_for_recognition`
+- `tests/test_advisor.py::test_a_ruled_table_is_reported`
+- `tests/test_advisor.py::test_an_unnumbered_document_is_told_headings_would_do_nothing`
+- `tests/test_advisor.py::test_a_sound_text_layer_scores_near_one`
+- `tests/test_advisor.py::test_a_text_layer_holding_none_of_what_is_printed_scores_zero`
+
+### F7.2 — A recommendation is never applied unless the user asks for it.
+
+Analysis returns a value object. In the interface, Apply sets the controls and starts nothing, so the user sees what changed before converting. Headlessly the command line is obeyed as written unless ``--auto-settings`` is given, and the report then records both the advice and the settings actually used.
+
+**Implemented in:** `src/markitdown_gui/engine/advisor.py`, `src/markitdown_gui/gui/advice_panel.py`, `src/markitdown_gui/cli.py`
+
+**Verified by:**
+
+- `tests/test_advisor.py::test_advice_does_not_change_the_settings_it_was_given`
+- `tests/test_headless.py::test_advice_is_not_applied_without_being_asked_for`
+- `tests/test_headless.py::test_auto_settings_records_both_the_advice_and_what_was_used`
+
+### F7.3 — Analysing a document writes nothing.
+
+Analysis reads the document and returns a value held in memory. The only file it can produce is the JSON report, and only where the user names one.
+
+**Implemented in:** `src/markitdown_gui/engine/advisor.py`
+
+**Verified by:**
+
+- `tests/test_advisor.py::test_analysis_writes_nothing`
+- `tests/test_headless.py::test_analysis_converts_nothing`
+
+### F7.4 — A document that cannot be examined does not stop the rest being examined.
+
+A failure to open a document is reported as the reason conversion would give, so the user is not told two different things about one file. A page that cannot be examined reduces the sample rather than failing the analysis.
+
+**Implemented in:** `src/markitdown_gui/engine/advisor.py`
+
+**Verified by:**
+
+- `tests/test_advisor.py::test_a_damaged_document_reports_the_reason_conversion_would`
+- `tests/test_advisor.py::test_one_unreadable_document_does_not_stop_a_batch`
+- `tests/test_advisor.py::test_an_unsupported_file_says_so_rather_than_guessing`
+
+### F7.5 — A long analysis can be stopped.
+
+Cancellation is checked between documents, and the interface locks and unlocks through the same state machine a conversion uses.
+
+**Implemented in:** `src/markitdown_gui/engine/advisor.py`, `src/markitdown_gui/gui/worker.py`
+
+**Verified by:**
+
+- `tests/test_advisor.py::test_an_analysis_can_be_stopped`
+
+## Operation without the interface
+
+The software is a desktop program, and until a scripted entry point existed that was the only way to drive it. Headless mode adds an entry point and not a capability: the same engine, the same converter allow-list, the same egress guard and the same logging policy.
+
+### F8.1 — Documents can be converted without the interface, with the same options.
+
+A command line mirroring the interface's options runs the same engine. A failure in one file is recorded and the run continues, as it does in the interface. The built application dispatches to it when the command line asks for it, so no window is created where there is no desktop.
+
+**Implemented in:** `src/markitdown_gui/cli.py`, `packaging/launcher.py`
+
+**Verified by:**
+
+- `tests/test_headless.py::test_a_file_converts_and_is_written`
+- `tests/test_headless.py::test_a_failed_file_does_not_stop_the_run`
+- `tests/test_headless.py::test_asking_for_nothing_is_a_usage_error`
+- `tests/test_headless.py::test_a_missing_source_is_reported_rather_than_crashing`
+- `tests/test_headless.py::test_a_folder_with_nothing_convertible_says_so`
+- `tests/test_headless.py::test_converting_and_analysing_at_once_is_refused`
+
+**Further evidence:** The installed application's self-check converts and analyses a document through the headless entry point, so the path is verified on the built artefact and not only in source.
+
+### F8.2 — A run reports in a form a pipeline can read what it did and what it lost.
+
+A JSON report records the settings used, each file's outcome with a typed failure reason, and the count of pages that produced no text. Exit status distinguishes complete success, partial failure, a usage error and nothing to do.
+
+**Implemented in:** `src/markitdown_gui/cli.py`
+
+**Verified by:**
+
+- `tests/test_headless.py::test_the_report_records_what_was_done`
+- `tests/test_headless.py::test_a_failure_is_reported_by_kind`
+- `tests/test_headless.py::test_content_loss_is_reported`
+- `tests/test_headless.py::test_the_analysis_report_carries_the_recommendation`
+
+### F8.3 — An interrupted run can be continued rather than repeated.
+
+``--resume`` skips files whose output is already present. Output is written as each file completes, so a run stopped at nine tenths keeps nine tenths.
+
+**Implemented in:** `src/markitdown_gui/cli.py`
+
+**Verified by:**
+
+- `tests/test_headless.py::test_resume_skips_what_is_already_converted`
 
 ## Interface
 
