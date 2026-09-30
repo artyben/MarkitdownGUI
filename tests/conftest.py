@@ -265,7 +265,7 @@ def corpus(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
     # --- plain formats ---
     (root / "contacts.csv").write_text(
-        "name,role\nA Patel,Ops\nJ Okafor,Finance\n", encoding="utf-8"
+        "name,role\nJ Doe,Operations\nA N Other,Finance\n", encoding="utf-8"
     )
     (root / "config.json").write_text(json.dumps({"retention_days": 30}), encoding="utf-8")
     (root / "notice.html").write_text(

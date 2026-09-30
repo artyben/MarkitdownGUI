@@ -1,28 +1,31 @@
 # Test Report
 
-**Product:** MarkItDown GUI 0.2.1 · **Date:** 17 September 2026
+**Product:** MarkItDown GUI 0.4.1 · **Date:** 30 September 2026
 **Platform:** Windows · Python 3.12.10
 
-Generated from an actual test run by `tools/generate_test_report.py`. The per-suite counts are reconciled against the pytest total, and the report is not written if they disagree.
+Generated from an actual test run by `tools/generate_test_report.py`, which records each test's outcome from pytest's own reports. The report is not written if any test file that ran has no section below, so it cannot understate what the suite covers.
 
 ## Result: **ALL TESTS PASSED**
 
-`213 passed in 97.57s (0:01:37)`
+`284 passed in 144.5s`
 
 The whole suite runs as a build gate. `tools/build_release.py` runs it before packaging and produces no installer if any test fails. Which test verifies which requirement is recorded in `../docs/TRACEABILITY.md`, generated from the same suite.
 
 | Suite | Tests | Result |
 |---|---|---|
-| Requirement A1 — fully local operation | 21 | PASS |
+| Requirement A1 — fully local operation | 23 | PASS |
 | Requirement A2 — no duplication or retention | 11 | PASS |
-| Requirement A3 — no logging of file details | 14 | PASS |
+| Requirement A3 — no logging of file details | 15 | PASS |
 | Conversion correctness | 31 | PASS |
 | Estimation, scanning and OCR merge logic | 38 | PASS |
 | Image export | 35 | PASS |
-| Interface behaviour | 13 | PASS |
+| Interface behaviour | 15 | PASS |
 | Output prepared for a retrieval system | 22 | PASS |
+| Reporting what a conversion lost, and estimating honestly | 24 | PASS |
+| Advice on settings before converting | 27 | PASS |
+| Operation without the interface | 15 | PASS |
 | Hostile and edge-case inputs | 28 | PASS |
-| **Total** | **213** | **PASS** |
+| **Total** | **284** | **PASS** |
 
 ---
 
@@ -30,7 +33,7 @@ The whole suite runs as a build gate. `tools/build_release.py` runs it before pa
 
 ### Requirement A1 — fully local operation
 
-`tests/test_compliance_a1_network.py` — 21 tests, all passing
+`tests/test_compliance_a1_network.py` — 23 tests, all passing
 
 Verifies all four network controls: the converter registry carries only offline converters; excluded converters are absent and refuse construction; the runtime egress guard blocks DNS, outbound connections, raw-IP connections, UDP and the `requests` library while permitting loopback; and all four OCR models resolve locally. Includes a drift guard that **fails the build** if a future MarkItDown upgrade introduces a converter that has not been assessed.
 
@@ -42,7 +45,7 @@ Verifies that temporary directories are destroyed on success, on exception and w
 
 ### Requirement A3 — no logging of file details
 
-`tests/test_compliance_a3_logging.py` — 14 tests, all passing
+`tests/test_compliance_a3_logging.py` — 15 tests, all passing
 
 Converts the entire corpus with diagnostics **forced on at DEBUG**, the most verbose configuration the product allows, using a file whose name and contents are deliberately distinctive, then asserts that neither appears in any log record. Also covers exception tracebacks (which embed paths) and third-party library loggers. A canary assertion proves logging was genuinely capturing during the run, so the test cannot pass merely because nothing was logged.
 
@@ -66,7 +69,7 @@ Covers the optional export of document figures as image files: filtering of unde
 
 ### Interface behaviour
 
-`tests/test_gui.py` — 13 tests, all passing
+`tests/test_gui.py` — 15 tests, all passing
 
 Drives the real window without a user: scanning a folder lists convertible and skipped files with a reason for each; conversion locks every registered control and releases them afterwards; a failing file is reported without stopping the batch; cancelling keeps files already converted; the batch progress bar appears only for multiple files; sub-options follow the option they depend on; and settings persist across sessions. The suite drives a shared Tk root and does not skip when a window cannot be created, so a genuine fault cannot be reported as an absent display.
 
@@ -75,6 +78,24 @@ Drives the real window without a user: scanning a folder lists convertible and s
 `tests/test_output_shaping.py` — 22 tests, all passing
 
 Covers the settings that shape output for a downstream AI system: page markers, heading inference from section numbering, a provenance block, and dividing a long document or combining several short ones to suit an upload limit. Two of these assert that the document's own words are unchanged, since marking and inference must add structure without altering content.
+
+### Reporting what a conversion lost, and estimating honestly
+
+`tests/test_completeness_and_calibration.py` — 24 tests, all passing
+
+Covers the count of pages that produced no text: that a scanned page among typeset ones is counted when recognition is off (the case that otherwise converts silently and looks complete), that recognition recovers it, and that the loss reaches the result's notes and the front matter. Also covers learning this machine's speed from completed conversions, including that one absurd reading cannot ruin every later estimate.
+
+### Advice on settings before converting
+
+`tests/test_advisor.py` — 27 tests, all passing
+
+Fixes each of the analyser's rules against a fixture exhibiting the condition it is for: a scan, a typeset document, ruled tables, unnumbered sections, images, office formats, damaged and unsupported files. Holds it to its promises: that advice is never applied without being asked for, that analysis writes nothing, that its findings repeat no document content, that it can be cancelled, and that one poor text layer in a batch does not force slow recognition on every other document.
+
+### Operation without the interface
+
+`tests/test_headless.py` — 15 tests, all passing
+
+Drives the command-line entry point: conversion and analysis, usage errors and a missing source reported with distinct exit codes, one damaged file not stopping a run, failures reported by kind, content loss reported in the JSON record, an interrupted run resumed rather than repeated, and settings chosen by analysis recorded alongside the advice that chose them.
 
 ### Hostile and edge-case inputs
 

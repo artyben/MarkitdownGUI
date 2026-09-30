@@ -9,16 +9,16 @@ from the suite, so a renamed or deleted test breaks the build rather than leavin
 requirement apparently verified by a test that no longer runs.
 `tools/build_release.py` regenerates it and fails if the committed copy is out of date.
 
-**Generated:** 19 September 2026
+**Generated:** 30 September 2026
 
 ## Summary
 
 | Measure | Count |
 |---|---|
-| Requirements | 45 |
-| Test cases in the suite | 280 |
-| Distinct test functions | 243 |
-| Test functions cited as evidence | 206 |
+| Requirements | 47 |
+| Test cases in the suite | 284 |
+| Distinct test functions | 247 |
+| Test functions cited as evidence | 210 |
 
 The case count exceeds the function count because some tests run once per input format.
 Tests not cited here verify behaviour at a finer grain than a requirement statement, or
@@ -33,6 +33,7 @@ requirement is broken.
 | A1.2 | Code capable of transmitting a document is absent from the installed application. | see below |
 | A1.3 | No outbound network connection can be established by any component. | 9 |
 | A1.4 | No resource is downloaded at runtime. | 4 |
+| A1.5 | The application launches no other program. | 2 |
 | A2.1 | Source documents are never modified. | 1 |
 | A2.2 | Nothing is written outside the output folder the user selects. | 5 |
 | A2.3 | Temporary working files never outlive the conversion that created them. | 5 |
@@ -69,6 +70,7 @@ requirement is broken.
 | F4.3 | Progress is reported, and a conversion can be stopped without losing work. | 6 |
 | F4.4 | One unconvertible file does not stop a batch. | 3 |
 | F4.5 | Selected options are retained between sessions. | 5 |
+| F4.6 | The user can reach the output folder without the application starting another program. | 2 |
 | F5.1 | A malformed document fails safely and is reported, never crashing. | 2 |
 | F5.2 | An archive cannot write outside the area allocated to it. | 3 |
 | F5.3 | Filenames in any script or character set are handled. | 1 |
@@ -129,6 +131,19 @@ The recognition libraries would otherwise fetch their models on first use. All f
 - `tests/test_compliance_a1_network.py::test_table_model_is_present_locally`
 - `tests/test_compliance_a1_network.py::test_ocr_engine_constructs_without_network`
 - `tests/test_compliance_a1_network.py::test_table_recogniser_constructs_without_network`
+
+### A1.5 — The application launches no other program.
+
+A launched program would sit outside every other control here, with its own network access, logging and write locations, so none is started. The only process launch the product had, opening the output folder in File Explorer, was replaced by copying the folder's path. A lint rule bans the process-launching APIs throughout the project, with one declared exception for build-time tooling that is not shipped. A dependency is held to the same standard: MarkItDown can pipe document bytes into ExifTool found through the environment, and a test plants one to prove it is never reached.
+
+**Implemented in:** `src/markitdown_gui/gui/app.py`, `src/markitdown_gui/engine/registry.py`, `pyproject.toml`
+
+**Verified by:**
+
+- `tests/test_compliance_a1_network.py::test_nothing_the_application_does_launches_another_program`
+- `tests/test_compliance_a1_network.py::test_the_launch_detector_catches_the_route_it_guards`
+
+**Further evidence:** Enforced statically by ruff rule TID251, a build gate, which rejects subprocess, os.system, os.popen, os.startfile, os.exec*, os.spawn*, os.posix_spawn, the asyncio subprocess functions and the process-starting parts of multiprocessing and concurrent.futures everywhere except tools/external_programs.py.
 
 ### A2.1 — Source documents are never modified.
 
@@ -656,6 +671,17 @@ Options are written to a settings file when changed, and sub-options are enabled
 - `tests/test_gui.py::test_export_sub_options_follow_the_image_mode`
 - `tests/test_gui.py::test_clearing_empties_the_queue`
 - `tests/test_gui.py::test_preview_shows_the_converted_content`
+
+### F4.6 — The user can reach the output folder without the application starting another program.
+
+The button beneath the preview copies the output folder's path to the clipboard, using Tk's own clipboard, and confirms it. The user pastes it into File Explorer. It is disabled when no folder is chosen or the folder no longer exists, and then leaves the clipboard untouched.
+
+**Implemented in:** `src/markitdown_gui/gui/preview_panel.py`, `src/markitdown_gui/gui/app.py`
+
+**Verified by:**
+
+- `tests/test_gui.py::test_the_output_folder_path_is_copied_rather_than_opened`
+- `tests/test_gui.py::test_nothing_is_copied_when_the_output_folder_is_gone`
 
 ## Robustness
 

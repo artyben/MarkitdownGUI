@@ -12,7 +12,6 @@ which this module drains on the interface thread.
 from __future__ import annotations
 
 import queue
-import subprocess
 import threading
 import tkinter as tk
 from contextlib import suppress
@@ -119,7 +118,7 @@ class App(ttk.Frame):
                 on_select=self._on_row_selected,
             ),
         )
-        self.preview = PreviewPanel(paned, on_open_output=self._open_output_folder)
+        self.preview = PreviewPanel(paned, on_copy_output_path=self._copy_output_path)
         paned.add(self.queue_panel, weight=1)
         paned.add(self.preview, weight=1)
 
@@ -251,16 +250,25 @@ class App(ttk.Frame):
             self._refresh_output_availability()
 
     def _refresh_output_availability(self) -> None:
-        """Enable the open-output button only when the folder exists."""
+        """Enable the copy-path button only when the folder exists."""
         folder = self.controls.output_dir()
         self.preview.set_output_available(bool(folder) and Path(folder).is_dir())
 
-    def _open_output_folder(self) -> None:
-        """Open the output folder in the system file browser."""
+    def _copy_output_path(self) -> bool:
+        """Put the output folder's path on the clipboard.
+
+        The clipboard is Tk's own, so this launches nothing. See
+        :mod:`markitdown_gui.gui.preview_panel` for why the folder is not opened directly.
+
+        Returns:
+            Whether a path was copied. False when no folder is chosen or it no longer exists.
+        """
         folder = self.controls.output_dir()
-        if folder and Path(folder).is_dir():
-            # The shell's own file browser. No data leaves the machine.
-            subprocess.Popen(["explorer", str(Path(folder))])
+        if not folder or not Path(folder).is_dir():
+            return False
+        self.root.clipboard_clear()
+        self.root.clipboard_append(str(Path(folder)))
+        return True
 
     def _start_conversion(self) -> None:
         """Validate the selection and begin converting."""

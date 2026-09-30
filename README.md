@@ -145,6 +145,14 @@ the code alone.
 - **No parallelism above the inference runtime.** Measured before deciding: recognition already
   occupies about six cores through ONNX Runtime, and an application-level worker pool has its
   knee at two workers for a 1.13x gain. Not worth the complexity or the compliance surface.
+- **The application starts no other program.** Not even File Explorer: the button that used to
+  open the output folder now copies its path. A launched program would sit outside every control
+  the application has. A lint rule bans the process-launching APIs project-wide, and a compliance
+  test plants an ExifTool where MarkItDown would look for one, because MarkItDown is written to
+  pipe document bytes into it.
+- **Build tooling runs in-process where it can.** pytest, mypy and PyInstaller are called as
+  libraries. Only ruff, Inno Setup's compiler and the frozen self-check are separate programs,
+  because none has an in-process alternative, and all three go through one allow-listed module.
 - **One-folder packaging, no UPX.** One-file packaging unpacks to `%TEMP%` on every launch and,
   like UPX compression, is a well-known trigger for antivirus and application-control heuristics.
 

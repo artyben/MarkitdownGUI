@@ -9,7 +9,7 @@ The version comes from the package's own ``__version__``; ``--version`` only res
 fails if the two disagree. Output goes to ``%LOCALAPPDATA%\MarkItDownGUI\build`` unless
 ``MDGUI_BUILD_ROOT`` says otherwise.
 
-Steps:
+Steps, in order:
     1. verify bundled model hashes against the manifest
     2. run the code quality gates: ruff check, ruff format --check, mypy --strict
     3. run the test suite (build gate)
@@ -19,6 +19,11 @@ Steps:
     7. verify the frozen application (self-check, run against the built artefact)
     8. Inno Setup installer
     9. record SHA-256 of the installer and write a build report
+
+Every step runs inside this process except three: ruff, Inno Setup's compiler, and the frozen
+self-check. Each is a separate program with no in-process alternative, and each is started only
+through :mod:`external_programs`, the one module the project's lint rule permits to launch a
+program.
 """
 
 from __future__ import annotations
@@ -28,10 +33,19 @@ import hashlib
 import os
 import re
 import shutil
-import subprocess
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+
+# The sibling tools are imported and called as functions rather than launched as programs.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import collect_licences
+import external_programs
+import fetch_models
+import generate_traceability
+from external_programs import Program
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -58,30 +72,6 @@ BUILD_ROOT = Path(os.environ.get("MDGUI_BUILD_ROOT") or _default_build_root())
 DIST = BUILD_ROOT / "dist"
 WORK = BUILD_ROOT / "work"
 RELEASE = BUILD_ROOT / "release"
-
-ISCC_CANDIDATES = [
-    Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Inno Setup 6" / "ISCC.exe",
-    Path(r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"),
-    Path(r"C:\Program Files\Inno Setup 6\ISCC.exe"),
-]
-
-
-def run(label: str, command: list[str], cwd: Path | None = None) -> None:
-    """Run one build step, stopping the build if it fails.
-
-    Args:
-        label: Step name, shown before the command runs.
-        command: Command and arguments to execute.
-        cwd: Working directory. Defaults to the project root.
-
-    Raises:
-        SystemExit: If the command returns a non-zero exit code.
-    """
-    print(f"\n=== {label} ===")
-    result = subprocess.run(command, cwd=str(cwd or PROJECT_ROOT), check=False)
-    if result.returncode != 0:
-        message = f"BUILD FAILED at: {label} (exit {result.returncode})"
-        raise SystemExit(message)
 
 
 def sha256(path: Path) -> str:
@@ -156,116 +146,196 @@ def _parse_args() -> argparse.Namespace:
     return args
 
 
-def _run_gates(python: str, *, skip_quality: bool, skip_tests: bool) -> None:
+def step(label: str, action: Callable[[], int]) -> None:
+    """Run one build step, stopping the build if it fails.
+
+    Args:
+        label: Step name, shown before the step runs.
+        action: The step. Returns an exit status, zero for success.
+
+    Raises:
+        SystemExit: If the step returns a non-zero status.
+    """
+    print(f"\n=== {label} ===", flush=True)
+    status = int(action())
+    if status != 0:
+        message = f"BUILD FAILED at: {label} (exit {status})"
+        raise SystemExit(message)
+
+
+def _pytest(arguments: list[str]) -> Callable[[], int]:
+    """Return a step that runs pytest in this process."""
+    import pytest  # noqa: PLC0415  (deferred: build-time dependency)
+
+    return lambda: int(pytest.main(arguments))
+
+
+def _mypy() -> int:
+    """Run the strict type check in this process, using the configuration in pyproject.toml."""
+    from mypy import api  # noqa: PLC0415  (deferred: build-time dependency)
+
+    stdout, stderr, status = api.run([])
+    print(stdout, end="")
+    print(stderr, end="", file=sys.stderr)
+    return status
+
+
+def _ruff(arguments: list[str]) -> Callable[[], int]:
+    """Return a step that runs the linter, one of the three permitted external programs."""
+    return lambda: external_programs.run(Program.RUFF, arguments, cwd=PROJECT_ROOT)
+
+
+def _run_gates(*, skip_quality: bool, skip_tests: bool) -> None:
     """Run the model, quality and test gates.
 
     Args:
-        python: Interpreter to run the gates with.
         skip_quality: Whether to skip lint, format and type checks.
         skip_tests: Whether to skip the test suite.
 
     Raises:
         SystemExit: If any gate fails.
     """
-    run("Verify bundled models", [python, "tools/fetch_models.py", "--verify"])
+    step("Verify bundled models", lambda: fetch_models.main(["--verify"]))
 
     # Configuration for all three quality gates is in pyproject.toml.
     if skip_quality:
         print("\n!! QUALITY GATES SKIPPED - this artefact must not be released !!")
     else:
-        run("Lint (ruff)", [python, "-m", "ruff", "check", "."])
-        run("Format check (ruff)", [python, "-m", "ruff", "format", "--check", "."])
-        run("Static types (mypy --strict)", [python, "-m", "mypy"])
+        step("Lint (ruff)", _ruff(["check", "."]))
+        step("Format check (ruff)", _ruff(["format", "--check", "."]))
+        step("Static types (mypy --strict)", _mypy)
 
     if skip_tests:
         print("\n!! TESTS SKIPPED - this artefact must not be released !!")
     else:
-        run("Test suite (build gate: A1/A2/A3 compliance)", [python, "-m", "pytest", "-q"])
+        step(
+            "Test suite (build gate: A1/A2/A3 compliance)",
+            _pytest(["--rootdir", str(PROJECT_ROOT), str(PROJECT_ROOT / "tests")]),
+        )
         # Fails if a requirement cites a test that no longer exists, or if the committed
         # matrix no longer matches the registry.
-        run(
-            "Traceability matrix (build gate)",
-            [python, "tools/generate_traceability.py", "--check"],
-        )
+        step("Traceability matrix (build gate)", lambda: generate_traceability.main(["--check"]))
 
 
-def main() -> int:
-    """Run the full release pipeline.
+def _freeze() -> Path:
+    """Build the one-folder application with PyInstaller, in this process.
 
     Returns:
-        0 on success.
+        The built executable.
 
     Raises:
-        SystemExit: If any gate or build step fails.
+        SystemExit: If the build fails or produces no executable.
     """
-    args = _parse_args()
-
-    python = sys.executable
-    started = datetime.now(UTC)
-    print(f"MarkItDown GUI release build {args.version}")
-    print(f"Started {started.isoformat()}")
-
-    _run_gates(python, skip_quality=args.skip_quality, skip_tests=args.skip_tests)
-
-    run("Collect licence texts", [python, "tools/collect_licences.py"])
-
-    # 4 - freeze
     for stale in (DIST / "MarkItDownGUI", WORK):
         if stale.exists():
             shutil.rmtree(stale, ignore_errors=True)
-    run(
-        "PyInstaller build",
-        [
-            python,
-            "-m",
-            "PyInstaller",
-            "packaging/markitdown_gui.spec",
-            "--noconfirm",
-            "--distpath",
-            str(DIST),
-            "--workpath",
-            str(WORK),
-        ],
-    )
 
-    # 5 - verify the artefact we just built, not the source tree
+    def build() -> int:
+        import PyInstaller.__main__  # noqa: PLC0415  (deferred: build-time dependency)
+
+        # PyInstaller reports failure by raising SystemExit, as its command line does.
+        try:
+            PyInstaller.__main__.run(
+                [
+                    str(PROJECT_ROOT / "packaging" / "markitdown_gui.spec"),
+                    "--noconfirm",
+                    "--distpath",
+                    str(DIST),
+                    "--workpath",
+                    str(WORK),
+                ]
+            )
+        except SystemExit as exit_:
+            return exit_.code if isinstance(exit_.code, int) else 1
+        return 0
+
+    step("PyInstaller build", build)
     app = DIST / "MarkItDownGUI" / "MarkItDownGUI.exe"
     if not app.is_file():
         message = "BUILD FAILED: application executable not produced"
         raise SystemExit(message)
+    return app
+
+
+def _verify_frozen(app: Path) -> None:
+    """Run the self-check against the artefact just built, not against the source tree.
+
+    Everything before this point tests the source. What is installed is a frozen bundle with its
+    own copy of every dependency, its own module stubs and its own model paths, and it is the
+    bundle that has to satisfy the operating constraints. Running it is the only way to know.
+
+    Args:
+        app: The built executable.
+
+    Raises:
+        SystemExit: If the self-check fails.
+    """
     report = BUILD_ROOT / "selfcheck.txt"
-    print("\n=== Frozen application self-check ===")
-    result = subprocess.run([str(app), "--self-check", str(report)], check=False)
+    print("\n=== Frozen application self-check ===", flush=True)
+    status = external_programs.run(
+        Program.BUILT_APPLICATION,
+        ["--self-check", str(report)],
+        cwd=BUILD_ROOT,
+        built_application=app,
+    )
     if report.is_file():
         print(report.read_text(encoding="utf-8"))
-    if result.returncode != 0:
+    if status != 0:
         message = "BUILD FAILED: the frozen application failed its self-check"
         raise SystemExit(message)
 
-    # 6 - installer
-    iscc = next((p for p in ISCC_CANDIDATES if p.is_file()), None)
-    if iscc is None:
-        message = "BUILD FAILED: Inno Setup (ISCC.exe) not found"
-        raise SystemExit(message)
-    RELEASE.mkdir(parents=True, exist_ok=True)
-    run(
-        "Inno Setup installer",
-        [
-            str(iscc),
-            "installer.iss",
-            f"/DAppVersion={args.version}",
-            f"/DSourceDir={DIST / 'MarkItDownGUI'}",
-            f"/DOutputDir={RELEASE}",
-        ],
-        cwd=PROJECT_ROOT / "packaging",
-    )
 
-    # 7 - provenance
-    installer = RELEASE / f"MarkItDownGUI-{args.version}-Setup.exe"
+def _build_installer(version: str) -> Path:
+    """Compile the installer with Inno Setup.
+
+    Args:
+        version: Version to stamp into the installer.
+
+    Returns:
+        The installer produced.
+
+    Raises:
+        SystemExit: If Inno Setup is missing, fails, or produces no installer.
+    """
+    RELEASE.mkdir(parents=True, exist_ok=True)
+    try:
+        step(
+            "Inno Setup installer",
+            lambda: external_programs.run(
+                Program.INNO_SETUP,
+                [
+                    "installer.iss",
+                    f"/DAppVersion={version}",
+                    f"/DSourceDir={DIST / 'MarkItDownGUI'}",
+                    f"/DOutputDir={RELEASE}",
+                ],
+                cwd=PROJECT_ROOT / "packaging",
+            ),
+        )
+    except external_programs.ProgramNotFoundError as exc:
+        message = f"BUILD FAILED: {exc}"
+        raise SystemExit(message) from exc
+
+    installer = RELEASE / f"MarkItDownGUI-{version}-Setup.exe"
     if not installer.is_file():
         message = "BUILD FAILED: installer not produced"
         raise SystemExit(message)
+    return installer
 
+
+def _write_provenance(
+    args: argparse.Namespace, installer: Path, started: datetime
+) -> tuple[Path, str]:
+    """Record the installer's digest and the conditions it was built under.
+
+    Args:
+        args: The build's command line.
+        installer: The installer produced.
+        started: When the build began.
+
+    Returns:
+        The report written, and the installer's SHA-256.
+    """
     digest = sha256(installer)
     installed_size = sum(
         f.stat().st_size for f in (DIST / "MarkItDownGUI").rglob("*") if f.is_file()
@@ -306,6 +376,33 @@ def main() -> int:
     ]
     report_path = RELEASE / f"BUILD_REPORT-{args.version}.md"
     report_path.write_text("\n".join(lines), encoding="utf-8")
+    return report_path, digest
+
+
+def main() -> int:
+    """Run the full release pipeline.
+
+    Returns:
+        0 on success.
+
+    Raises:
+        SystemExit: If any gate or build step fails.
+    """
+    args = _parse_args()
+    # Every step runs from the project root, which is where the quality tools and pytest read
+    # their configuration. Setting it once replaces passing it to each launched command.
+    os.chdir(PROJECT_ROOT)
+
+    started = datetime.now(UTC)
+    print(f"MarkItDown GUI release build {args.version}")
+    print(f"Started {started.isoformat()}")
+
+    _run_gates(skip_quality=args.skip_quality, skip_tests=args.skip_tests)
+    step("Collect licence texts", collect_licences.main)
+    app = _freeze()
+    _verify_frozen(app)
+    installer = _build_installer(args.version)
+    report_path, digest = _write_provenance(args, installer, started)
 
     print("\n" + "=" * 64)
     print(f"BUILD SUCCEEDED\n  {installer}\n  SHA-256 {digest}")

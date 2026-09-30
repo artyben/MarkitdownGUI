@@ -54,6 +54,7 @@ select = [
     "RSE",  # raise formatting
     "PL",   # pylint subset
     "RUF",  # ruff-specific
+    "TID251", # banned APIs: see [tool.ruff.lint.flake8-tidy-imports] below
 ]
 ignore = [
     "D203",    # incompatible with D211; D211 is the chosen style
@@ -64,6 +65,32 @@ ignore = [
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
+
+# Nothing in this project launches another program, except tools/external_programs.py, which
+# holds the whole list of programs the build may start and is exempted below. Reintroducing any
+# of these anywhere else fails the lint gate, which is a build gate.
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"subprocess".msg = "Launching programs is confined to tools/external_programs.py."
+"os.system".msg = "Launching programs is confined to tools/external_programs.py."
+"os.popen".msg = "Launching programs is confined to tools/external_programs.py."
+"os.startfile".msg = "Launching programs is confined to tools/external_programs.py."
+"os.execv".msg = "Launching programs is confined to tools/external_programs.py."
+"os.execve".msg = "Launching programs is confined to tools/external_programs.py."
+"os.execl".msg = "Launching programs is confined to tools/external_programs.py."
+"os.execvp".msg = "Launching programs is confined to tools/external_programs.py."
+"os.spawnv".msg = "Launching programs is confined to tools/external_programs.py."
+"os.spawnl".msg = "Launching programs is confined to tools/external_programs.py."
+"os.posix_spawn".msg = "Launching programs is confined to tools/external_programs.py."
+"asyncio.create_subprocess_exec".msg = "Launching programs is confined to tools/external_programs.py."
+"asyncio.create_subprocess_shell".msg = "Launching programs is confined to tools/external_programs.py."
+# multiprocessing is banned by what starts a process rather than as a module, because the
+# launcher calls multiprocessing.freeze_support(), which starts nothing: it stops a frozen
+# build relaunching its whole interface if a dependency ever spawns a child.
+"multiprocessing.Process".msg = "Launching processes is confined to tools/external_programs.py."
+"multiprocessing.Pool".msg = "Launching processes is confined to tools/external_programs.py."
+"multiprocessing.pool".msg = "Launching processes is confined to tools/external_programs.py."
+"multiprocessing.get_context".msg = "Launching processes is confined to tools/external_programs.py."
+"concurrent.futures.ProcessPoolExecutor".msg = "Launching processes is confined to tools/external_programs.py."
 
 [tool.ruff.lint.per-file-ignores]
 # Tests document intent in their names and bodies; module docstrings still required.
@@ -79,6 +106,9 @@ convention = "google"
 # accepts, so their signatures are necessarily dynamic. Values are narrowed at the boundary by
 # _host_is_loopback and _address_is_loopback.
 "src/markitdown_gui/engine/egress_guard.py" = ["ANN401"]
+# The one module permitted to launch another program. It names the three programs the build
+# cannot do without and explains why each has no in-process alternative.
+"tools/external_programs.py" = ["TID251"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -123,6 +153,8 @@ module = [
     "fpdf.*",
     "pptx.*",
     "openpyxl.*",
+    "PyInstaller.*",
+    "ruff.*",
 ]
 ignore_missing_imports = true
 

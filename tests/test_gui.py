@@ -258,3 +258,33 @@ def test_preview_shows_the_converted_content(app: App, corpus: Path, tmp_path: P
     run_to_completion(app)
 
     assert "Plain text file" in app.preview._text.get("1.0", "end")
+
+
+def test_the_output_folder_path_is_copied_rather_than_opened(app: App, tmp_path: Path) -> None:
+    """Requirement F4.6. The button hands the user the path and launches nothing.
+
+    Opening the folder would mean starting File Explorer, and the application starts no other
+    program. The user pastes the path into Explorer's address bar instead.
+    """
+    folder = tmp_path / "converted"
+    folder.mkdir()
+    app.controls.set_output_dir(str(folder))
+    app._refresh_output_availability()
+
+    assert str(app.preview.copy_output_button["state"]) == "normal"
+    app.preview.copy_output_button.invoke()
+
+    assert app.root.clipboard_get() == str(folder)
+    assert "Copied" in app.preview.confirmation_var.get(), "The copy must be acknowledged"
+
+
+def test_nothing_is_copied_when_the_output_folder_is_gone(app: App, tmp_path: Path) -> None:
+    """A folder deleted since it was chosen is not offered, and the clipboard is not touched."""
+    app.root.clipboard_clear()
+    app.root.clipboard_append("unchanged")
+    app.controls.set_output_dir(str(tmp_path / "no-longer-there"))
+    app._refresh_output_availability()
+
+    assert str(app.preview.copy_output_button["state"]) == "disabled"
+    assert app._copy_output_path() is False
+    assert app.root.clipboard_get() == "unchanged"

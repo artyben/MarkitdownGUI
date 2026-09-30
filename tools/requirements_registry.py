@@ -143,6 +143,36 @@ OPERATING_CONSTRAINTS = RequirementGroup(
             ),
         ),
         Requirement(
+            id="A1.5",
+            statement="The application launches no other program.",
+            mechanism=(
+                "A launched program would sit outside every other control here, with its own "
+                "network access, logging and write locations, so none is started. The only "
+                "process launch the product had, opening the output folder in File Explorer, "
+                "was replaced by copying the folder's path. A lint rule bans the "
+                "process-launching APIs throughout the project, with one declared exception "
+                "for build-time tooling that is not shipped. A dependency is held to the same "
+                "standard: MarkItDown can pipe document bytes into ExifTool found through the "
+                "environment, and a test plants one to prove it is never reached."
+            ),
+            implemented_by=(
+                "src/markitdown_gui/gui/app.py",
+                "src/markitdown_gui/engine/registry.py",
+                "pyproject.toml",
+            ),
+            verified_by=(
+                f"{A1}::test_nothing_the_application_does_launches_another_program",
+                f"{A1}::test_the_launch_detector_catches_the_route_it_guards",
+            ),
+            other_evidence=(
+                "Enforced statically by ruff rule TID251, a build gate, which rejects "
+                "subprocess, os.system, os.popen, os.startfile, os.exec*, os.spawn*, "
+                "os.posix_spawn, the asyncio subprocess functions and the process-starting "
+                "parts of multiprocessing and concurrent.futures everywhere except "
+                "tools/external_programs.py."
+            ),
+        ),
+        Requirement(
             id="A2.1",
             statement="Source documents are never modified.",
             mechanism=(
@@ -728,6 +758,25 @@ INTERFACE = RequirementGroup(
                 f"{GUI}::test_export_sub_options_follow_the_image_mode",
                 f"{GUI}::test_clearing_empties_the_queue",
                 f"{GUI}::test_preview_shows_the_converted_content",
+            ),
+        ),
+        Requirement(
+            id="F4.6",
+            statement="The user can reach the output folder without the application starting "
+            "another program.",
+            mechanism=(
+                "The button beneath the preview copies the output folder's path to the "
+                "clipboard, using Tk's own clipboard, and confirms it. The user pastes it into "
+                "File Explorer. It is disabled when no folder is chosen or the folder no longer "
+                "exists, and then leaves the clipboard untouched."
+            ),
+            implemented_by=(
+                "src/markitdown_gui/gui/preview_panel.py",
+                "src/markitdown_gui/gui/app.py",
+            ),
+            verified_by=(
+                f"{GUI}::test_the_output_folder_path_is_copied_rather_than_opened",
+                f"{GUI}::test_nothing_is_copied_when_the_output_folder_is_gone",
             ),
         ),
     ],

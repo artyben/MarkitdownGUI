@@ -161,8 +161,12 @@ def verify() -> int:
     return 1 if failures else 0
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     """Parse arguments and run the requested action.
+
+    Args:
+        argv: Arguments, excluding the program name. Defaults to the command line, so the
+            release build can call this directly rather than launching it as a program.
 
     Returns:
         The process exit code.
@@ -173,7 +177,7 @@ def main() -> int:
         action="store_true",
         help="check bundled models against the manifest without downloading",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     return verify() if args.verify else fetch()
 
 

@@ -1,7 +1,8 @@
 r"""Generate the compliance-pack test report from a real test run.
 
-Runs the suite, captures the result, and writes `compliance/TEST_REPORT.md`. Generated rather
-than hand-written so the report cannot drift from what the tests actually do.
+Runs the suite in this process, records each test's outcome from pytest's own reports, and
+writes `compliance/TEST_REPORT.md`. Generated rather than hand-written so the report cannot drift
+from what the tests actually do.
 
     python tools\\generate_test_report.py
 """
@@ -9,11 +10,13 @@ than hand-written so the report cannot drift from what the tests actually do.
 from __future__ import annotations
 
 import platform
-import re
-import subprocess
 import sys
+import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -94,6 +97,31 @@ SECTIONS = {
         "that the document's own words are unchanged, since marking and inference must add "
         "structure without altering content.",
     ),
+    "test_completeness_and_calibration.py": (
+        "Reporting what a conversion lost, and estimating honestly",
+        "Covers the count of pages that produced no text: that a scanned page among typeset "
+        "ones is counted when recognition is off (the case that otherwise converts silently and "
+        "looks complete), that recognition recovers it, and that the loss reaches the result's "
+        "notes and the front matter. Also covers learning this machine's speed from completed "
+        "conversions, including that one absurd reading cannot ruin every later estimate.",
+    ),
+    "test_advisor.py": (
+        "Advice on settings before converting",
+        "Fixes each of the analyser's rules against a fixture exhibiting the condition it is "
+        "for: a scan, a typeset document, ruled tables, unnumbered sections, images, office "
+        "formats, damaged and unsupported files. Holds it to its promises: that advice is never "
+        "applied without being asked for, that analysis writes nothing, that its findings "
+        "repeat no document content, that it can be cancelled, and that one poor text layer in "
+        "a batch does not force slow recognition on every other document.",
+    ),
+    "test_headless.py": (
+        "Operation without the interface",
+        "Drives the command-line entry point: conversion and analysis, usage errors and a "
+        "missing source reported with distinct exit codes, one damaged file not stopping a run, "
+        "failures reported by kind, content loss reported in the JSON record, an interrupted "
+        "run resumed rather than repeated, and settings chosen by analysis recorded alongside "
+        "the advice that chose them.",
+    ),
     "test_stress.py": (
         "Hostile and edge-case inputs",
         "Large documents (120 pages), 50-sheet workbooks, password-protected PDFs, seven classes "
@@ -105,53 +133,101 @@ SECTIONS = {
 }
 
 
+class _ResultRecorder:
+    """A pytest plugin that records the outcome of every test as it finishes.
+
+    The suite runs in this process through :func:`pytest.main`, not by launching a second
+    interpreter, and outcomes are read from pytest's own report objects. The previous version of
+    this script parsed ``-v`` console output with regular expressions, which needed special
+    handling for parametrised identifiers containing spaces and would have broken silently on
+    any change to pytest's output format.
+    """
+
+    def __init__(self) -> None:
+        """Start with nothing recorded."""
+        #: Final outcome of each test, keyed by node identifier.
+        self.outcomes: dict[str, str] = {}
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        """Fold one phase of one test into its outcome. Called by pytest for each phase.
+
+        A test runs in three phases. A failure in any of them fails the test, including a
+        teardown failure after the test body passed.
+        """
+        if report.failed:
+            self.outcomes[report.nodeid] = "failed"
+        elif report.nodeid in self.outcomes:
+            return
+        elif report.skipped:
+            self.outcomes[report.nodeid] = "skipped"
+        elif report.when == "call" and report.passed:
+            self.outcomes[report.nodeid] = "passed"
+
+
+@dataclass(frozen=True)
+class _SuiteResult:
+    """What one run of the suite produced."""
+
+    #: Passed and failed counts for each test file, keyed by file name.
+    per_file: dict[str, tuple[int, int]]
+    passed: int
+    failed: int
+    skipped: int
+    seconds: float
+    #: Test files that ran but have no section in the report.
+    undocumented: list[str]
+
+
+def _run_suite() -> _SuiteResult:
+    """Run the whole suite in this process and tally the results by file."""
+    recorder = _ResultRecorder()
+    started = time.perf_counter()
+    pytest.main(["--rootdir", str(PROJECT_ROOT), str(PROJECT_ROOT / "tests")], plugins=[recorder])
+    seconds = time.perf_counter() - started
+
+    counts: dict[str, list[int]] = {}
+    for node_id, outcome in recorder.outcomes.items():
+        file_name = node_id.replace("\\", "/").split("::", 1)[0].rsplit("/", 1)[-1]
+        tally = counts.setdefault(file_name, [0, 0, 0])
+        tally[("passed", "failed", "skipped").index(outcome)] += 1
+
+    return _SuiteResult(
+        per_file={name: (tally[0], tally[1]) for name, tally in counts.items()},
+        passed=sum(tally[0] for tally in counts.values()),
+        failed=sum(tally[1] for tally in counts.values()),
+        skipped=sum(tally[2] for tally in counts.values()),
+        seconds=seconds,
+        undocumented=sorted(name for name in counts if name not in SECTIONS),
+    )
+
+
 def main() -> int:
     """Run the test suite and write the report.
 
     Returns:
-        0 if every test passed, 1 if any failed, 2 if the counts do not reconcile.
+        0 if every test passed, 1 if any failed, 2 if a test file has no section in the report.
     """
     print("Running the test suite...")
-    completed = subprocess.run(
-        # -o addopts= clears the "-q" in pytest.ini, which would otherwise cancel out "-v"
-        # and suppress the per-test PASSED lines this report counts.
-        [sys.executable, "-m", "pytest", "-o", "addopts=", "-v", "--tb=short"],
-        cwd=str(PROJECT_ROOT),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
-    output = completed.stdout + completed.stderr
+    result = _run_suite()
 
-    summary = "unknown"
-    for line in reversed(output.splitlines()):
-        if " passed" in line or " failed" in line:
-            summary = line.strip().strip("= ")
-            break
-
-    failed = len(re.findall(r"FAILED", output))
-
-    per_file: dict[str, tuple[int, int]] = {}
-    for name in SECTIONS:
-        # Parametrised test IDs contain spaces and brackets — e.g.
-        # test_awkward_filenames[file with  multiple   spaces.txt] — so \S+ under-counts.
-        file_passed = len(re.findall(rf"{re.escape(name)}::[^\n]*? PASSED", output))
-        file_failed = len(re.findall(rf"{re.escape(name)}::[^\n]*? FAILED", output))
-        per_file[name] = (file_passed, file_failed)
-
-    total = sum(p for p, _ in per_file.values())
-
-    # A report whose per-suite counts do not sum to the pytest total is wrong somewhere:
-    # most likely a new test file that has not been given a section here.
-    reported = int(match.group(1)) if (match := re.search(r"(\d+) passed", summary)) else -1
-    if reported >= 0 and total + failed != reported:
+    # A test file with no section here would be run and counted but described nowhere, so the
+    # report would understate what the suite covers. Refusing is better than a quiet omission.
+    if result.undocumented:
         print(
-            f"WARNING: per-suite counts ({total} passed + {failed} failed) do not reconcile "
-            f"with the pytest total ({reported}). Report not written."
+            "Report not written: these test files have no section in SECTIONS: "
+            + ", ".join(result.undocumented)
         )
         return 2
+
+    failed = result.failed
+    per_file = {name: result.per_file.get(name, (0, 0)) for name in SECTIONS}
+    total = result.passed
+    summary = f"{result.passed} passed"
+    if result.failed:
+        summary += f", {result.failed} failed"
+    if result.skipped:
+        summary += f", {result.skipped} skipped"
+    summary += f" in {result.seconds:.1f}s"
     verdict = "**ALL TESTS PASSED**" if failed == 0 else f"**{failed} TEST(S) FAILED**"
 
     lines = [
@@ -161,9 +237,9 @@ def main() -> int:
         f"**Date:** {datetime.now(UTC).strftime('%d %B %Y')}",
         f"**Platform:** Windows · Python {platform.python_version()}",
         "",
-        "Generated from an actual test run by `tools/generate_test_report.py`. The per-suite "
-        "counts are reconciled against the pytest total, and the report is not written if they "
-        "disagree.",
+        "Generated from an actual test run by `tools/generate_test_report.py`, which records each "
+        "test's outcome from pytest's own reports. The report is not written if any test file "
+        "that ran has no section below, so it cannot understate what the suite covers.",
         "",
         f"## Result: {verdict}",
         "",

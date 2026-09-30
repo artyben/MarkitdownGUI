@@ -29,7 +29,7 @@ def test_text_layer_pdf_converts_without_ocr(corpus: Path, no_ocr_options: OcrOp
 
 def test_csv_converts(corpus: Path, no_ocr_options: OcrOptions) -> None:
     result = Converter(ocr=no_ocr_options).convert_file(corpus / "contacts.csv")
-    assert "Okafor" in result.markdown
+    assert "A N Other" in result.markdown
 
 
 def test_html_converts_to_markdown(corpus: Path, no_ocr_options: OcrOptions) -> None:

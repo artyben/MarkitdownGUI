@@ -16,11 +16,12 @@ document out of date.
 from __future__ import annotations
 
 import argparse
-import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+
+import pytest
 
 # The registry sits beside this script rather than in the installed package, so that it is not
 # shipped. Importing it therefore requires this directory on the path.
@@ -36,23 +37,21 @@ class TraceabilityError(RuntimeError):
     """A declared requirement cites evidence that does not exist."""
 
 
-#: Collect node identifiers through a plugin rather than by parsing console output, whose
-#: format under ``--collect-only`` differs between pytest versions.
-_COLLECT_SCRIPT = """
-import sys
-import pytest
-
-
 class _Recorder:
-    def pytest_collection_modifyitems(self, items):
-        for item in items:
-            sys.stdout.write("NODE " + item.nodeid + "\\n")
+    """A pytest plugin that records the identifier of every collected test.
 
+    Collection runs in this process through :func:`pytest.main`, not by launching a second
+    interpreter, and the identifiers are read from pytest's own objects rather than parsed from
+    its console output, whose format under ``--collect-only`` differs between versions.
+    """
 
-sys.exit(pytest.main(["--collect-only", "-q", "--no-header"], plugins=[_Recorder()]))
-"""
+    def __init__(self) -> None:
+        """Start with nothing recorded."""
+        self.node_ids: list[str] = []
 
-_NODE_PREFIX = "NODE "
+    def pytest_collection_modifyitems(self, items: list[pytest.Item]) -> None:
+        """Record each collected item. Called by pytest once collection is complete."""
+        self.node_ids.extend(item.nodeid for item in items)
 
 
 @dataclass(frozen=True)
@@ -71,25 +70,33 @@ def collect_test_ids() -> Collected:
     Raises:
         TraceabilityError: if collection fails or yields nothing.
     """
-    result = subprocess.run(
-        [sys.executable, "-c", _COLLECT_SCRIPT],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+    recorder = _Recorder()
+    # The root is passed explicitly so collection does not depend on the caller's working
+    # directory. pytest's terminal reporter is disabled so its listing does not interleave with
+    # this tool's own output; the project's addopts are cleared because they carry "-q", an
+    # option the terminal reporter defines, and --strict-markers is restored from them so
+    # collection behaves exactly as in a normal run.
+    code = pytest.main(
+        [
+            "--collect-only",
+            "-p",
+            "no:terminal",
+            "-o",
+            "addopts=",
+            "--strict-markers",
+            "--rootdir",
+            str(ROOT),
+            str(ROOT / "tests"),
+        ],
+        plugins=[recorder],
     )
-    if result.returncode != 0:
-        message = f"Test collection failed:\n{result.stdout}\n{result.stderr}"
+    if code != pytest.ExitCode.OK:
+        message = f"Test collection failed (pytest exit code {int(code)})"
         raise TraceabilityError(message)
 
-    functions: set[str] = set()
-    items = 0
-    for raw in result.stdout.splitlines():
-        if not raw.startswith(_NODE_PREFIX):
-            continue
-        items += 1
-        # Drop any parametrisation suffix; the registry names functions, not cases.
-        functions.add(raw[len(_NODE_PREFIX) :].strip().replace("\\", "/").split("[", 1)[0])
+    # Drop any parametrisation suffix; the registry names functions, not cases.
+    functions = {node.replace("\\", "/").split("[", 1)[0] for node in recorder.node_ids}
+    items = len(recorder.node_ids)
     if not functions:
         message = "Test collection produced no test identifiers"
         raise TraceabilityError(message)
@@ -223,15 +230,23 @@ def render(collected: Collected) -> str:
     return "\n".join(lines)
 
 
-def main() -> int:
-    """Entry point. Returns a process exit status."""
+def main(argv: list[str] | None = None) -> int:
+    """Entry point.
+
+    Args:
+        argv: Arguments, excluding the program name. Defaults to the command line, so the
+            release build can call this directly rather than launching it as a program.
+
+    Returns:
+        A process exit status.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--check",
         action="store_true",
         help="verify the registry and the committed document without writing",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     try:
         collected = collect_test_ids()

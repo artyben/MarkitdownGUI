@@ -1,6 +1,6 @@
 # MarkItDown GUI — Compliance Pack
 
-**Product:** MarkItDown GUI 0.4.0 · **Date:** 19 September 2026
+**Product:** MarkItDown GUI 0.4.1 · **Date:** 30 September 2026
 **Audience:** information security, application approval and compliance reviewers.
 
 This pack states what the application does, what it does not do, and for each claim the evidence
@@ -434,9 +434,31 @@ outside the organisation.
 | Data exfiltration by a compromised dependency | The egress guard blocks outbound connections regardless of origin | Nine tests in `test_compliance_a1_network.py` |
 | Document content reaching a log | No file names, paths or content are logged | Eight tests in `test_compliance_a3_logging.py`, run as a build gate |
 | An externally referenced image being fetched during conversion | Only images embedded as data are read; an external reference is left untouched | `test_data_uri_extraction_ignores_external_references` |
+| Document content handed to another program | The application starts no other program. A dependency is held to the same standard: MarkItDown can pipe a document's bytes into an ExifTool named by the `EXIFTOOL_PATH` environment variable, so the test plants one | `test_nothing_the_application_does_launches_another_program`, with `test_the_launch_detector_catches_the_route_it_guards` proving the detector is not vacuous; lint rule TID251 as a build gate |
 
 **Attack surface.** The application listens on no port, opens no socket, exposes no IPC endpoint,
-and has no update mechanism. Its only inputs are files the user explicitly selects.
+starts no other program, and has no update mechanism. Its only inputs are files the user
+explicitly selects.
+
+**On starting other programs.** A launched program would be outside every control in this pack:
+it would have its own network access, its own logging and its own idea of where to write. The one
+launch the product made, opening the output folder in File Explorer, was replaced in 0.4.1 by a
+button that copies the folder's path for the user to paste into Explorer.
+
+The ban is enforced in two ways. Statically, lint rule TID251 rejects every process-launching API
+throughout the project and is a build gate; the single exception is `tools/external_programs.py`,
+build-time tooling that is not shipped, which names the three programs the build cannot do
+without — ruff, Inno Setup's compiler, and the built application for its self-check — and starts
+each by absolute path with no shell. Behaviourally, a compliance test intercepts every route by
+which a process can be started on Windows, including the one `subprocess` and `multiprocessing`
+share, and runs every conversion path, analysis and the headless entry point against it.
+
+That test exists partly because of a dependency. MarkItDown's image and audio converters are
+written to pipe a document's bytes into ExifTool, which MarkItDown finds by reading the
+`EXIFTOOL_PATH` environment variable. The discovery code sits in a path this application never
+calls, so nothing is launched — but by construction rather than intent, and an upstream release
+could change that without any error. The test plants an ExifTool where MarkItDown would look, so
+such a change fails the build rather than reaching a user. Requirement A1.5.
 
 ---
 
@@ -458,7 +480,7 @@ and has no update mechanism. Its only inputs are files the user explicitly selec
   runs only on the build machine and is the only part of the project permitted to use the network.
   Its output is hash-verified against the pinned manifest.
 
-Released build 0.3.0: installer SHA-256 recorded in `release/BUILD_REPORT-0.3.0.md`.
+Released build 0.4.1: installer SHA-256 `BA0947410CB4A18BBA31FBBDFC730E3FB6BFD617FBD910F10DE76495E2A43545`, recorded in `release/BUILD_REPORT-0.4.1.md`.
 
 ### 9.1 Code signing — outstanding
 

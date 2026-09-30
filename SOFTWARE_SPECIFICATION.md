@@ -1,6 +1,6 @@
 # MarkItDown GUI — Software Specification
 
-**Document version:** 2.1 · **Date:** 19 September 2026 · **Product version:** 0.4.0
+**Document version:** 2.2 · **Date:** 30 September 2026 · **Product version:** 0.4.1
 
 This document describes what the software does, how it is built, and how it satisfies the
 operating constraints set for it. Sections 1 to 8 describe the product. Section 9 states each
@@ -217,7 +217,7 @@ Verified by 35 tests in `tests/test_image_export.py`; see requirements F3.1 to F
 │  │ locked.pdf       │ Failed —  │  │  │                               │
 │  │ recording.wav    │ Skipped — │  │  │                               │
 │  └──────────────────┴───────────┘  │  └───────────────────────────────┘
-│  [Add files…][Add folder…][Remove][Clear]  [ Open output folder ]     │
+│  [Add files…][Add folder…][Remove][Clear]  [ Copy folder path ]       │
 │  ☑ Include sub-folders             │                                  │
 ├────────────────────────────────────┴──────────────────────────────────┤
 │  Output folder:  D:\Converted…                          [ Change… ]   │
@@ -777,27 +777,42 @@ review surface, minimal.
 
 ### 7.3 Build process
 
-The release build is a single command, `python tools/build_release.py --version <v>`, which runs
-the following in order. A failure at any step stops the build, so no artefact can be produced from
-a tree that does not satisfy them.
+**Before the build.** A clean Python 3.12 virtual environment, with dependencies installed from
+the hash-pinned lockfile (`build/requirements.lock`) and no unpinned or floating versions, and the
+recognition models fetched. The commands are in the README. These are one-time setup, not part of
+the build command.
 
-1. Clean Python 3.12 virtual environment.
-2. Dependencies installed from a hash-pinned lockfile. No unpinned or floating versions.
-3. Bundled OCR model hashes verified against the pinned manifest (§9.1.4).
-4. **Quality gates:** `ruff check`, `ruff format --check`, `mypy --strict`. Configuration is in
+**The build command.** `python tools/build_release.py` runs the following in order. A failure at
+any step stops the build, so no artefact can be produced from a tree that does not satisfy them.
+
+1. Bundled model hashes verified against the pinned manifest (§9.1.4).
+2. **Quality gates:** `ruff check`, `ruff format --check`, `mypy --strict`. Configuration is in
    `pyproject.toml`; conventions are in `CONTRIBUTING.md`.
-5. **Test suite**, including the A1, A2 and A3 compliance tests.
-6. **Traceability check**, which fails if any requirement in `tools/requirements_registry.py` cites
+3. **Test suite**, including the A1, A2 and A3 compliance tests.
+4. **Traceability check**, which fails if any requirement in `tools/requirements_registry.py` cites
    a test that no longer exists, or if `docs/TRACEABILITY.md` is out of date.
-7. Licence texts collected into `resources/licences/`.
-8. PyInstaller build with the explicit exclusion list (§9.1.2).
-9. **Frozen self-check**, run against the built artefact, verifying the controls in §9 on the
+5. Licence texts collected into `resources/licences/`.
+6. PyInstaller build with the explicit exclusion list (§9.1.2).
+7. **Frozen self-check**, run against the built artefact, verifying the controls in §9 on the
    product rather than on the source tree.
-10. CycloneDX SBOM generated from the lockfile: every transitive dependency with version, licence
-    and source.
-11. Inno Setup packaging.
-12. SHA-256 of the released installer recorded and published with the release, together with a
-    build report.
+8. Inno Setup packaging.
+9. SHA-256 of the installer recorded, together with a build report.
+
+**What runs where.** Every step runs inside the build's own Python process except three, which
+are separate programs because there is no in-process alternative: ruff, a compiled binary with no
+Python interface; Inno Setup's compiler, a native Windows program with no Python interface; and
+the frozen self-check, whose purpose is to execute the built artefact. Those three are started
+only through `tools/external_programs.py`, which names each by an absolute path and passes no
+command through a shell. It is the single declared exception to the project-wide lint rule
+banning process launches, and it is not shipped.
+
+**The SBOM.** `compliance/SBOM-cyclonedx.json` is a committed artefact describing the lockfile. The
+build command does not regenerate it, so it must be regenerated when the lockfile changes.
+
+**Correction, 30 September 2026.** This section previously listed creating the virtual
+environment, installing from the lockfile and generating the SBOM as steps of the build command.
+The command has never done any of the three: the first two are the manual setup above, and the
+SBOM is maintained separately. The list now describes what the command actually runs.
 
 Build instructions are documented sufficiently for an independent party to reproduce the artefact.
 
@@ -820,7 +835,22 @@ outside the organisation.
 | Macro or active content in Office files | Never executed. Office files are read as ZIP and XML data; no Office automation, no COM, no macro interpreter is involved | Architecture; no such dependency is present |
 
 **Attack surface.** The application listens on no port, opens no socket, exposes no IPC endpoint,
-and has no update mechanism. Its only inputs are files the user explicitly selects.
+starts no other program, and has no update mechanism. Its only inputs are files the user
+explicitly selects.
+
+It starts no other program because a launched program would sit outside every control in §9, with
+its own network access, logging and write locations. The one launch the product used to make,
+opening the output folder in File Explorer, was replaced in 0.4.1 by a button that copies the
+folder's path for the user to paste. A lint rule banning the process-launching APIs is a build
+gate (§7.3).
+
+A dependency is held to the same standard. MarkItDown's image and audio converters are written to
+pipe a document's bytes into ExifTool, found through the `EXIFTOOL_PATH` environment variable.
+That discovery sits in a code path this application does not call, so nothing is launched, but
+that is by construction rather than by intent, and an upstream change could alter it silently. A
+compliance test therefore plants an ExifTool, runs every conversion path, analysis and the
+headless entry point, and fails if anything reaches it; a companion test proves the detector
+catches MarkItDown's ExifTool route when it is driven directly. Requirement A1.5.
 
 ---
 

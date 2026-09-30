@@ -209,9 +209,9 @@ def _check_conversion(report: _Report) -> None:
     report.section("Functional")
     with tempfile.TemporaryDirectory() as temporary:
         sample = Path(temporary) / "selfcheck.csv"
-        sample.write_text("name,role\nA Patel,Ops\n", encoding="utf-8")
+        sample.write_text("name,role\nJ Doe,Operations\n", encoding="utf-8")
         result = Converter(ocr=OcrOptions(enabled=False)).convert_file(sample)
-        report.check("Conversion produces output", passed="Patel" in result.markdown)
+        report.check("Conversion produces output", passed="J Doe" in result.markdown)
 
 
 def _check_headless(report: _Report) -> None:
@@ -226,7 +226,7 @@ def _check_headless(report: _Report) -> None:
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         sample = root / "selfcheck.csv"
-        sample.write_text("name,role\nA Patel,Ops\n", encoding="utf-8")
+        sample.write_text("name,role\nJ Doe,Operations\n", encoding="utf-8")
         destination = root / "out"
         destination.mkdir()
 
