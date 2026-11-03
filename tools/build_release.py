@@ -6,7 +6,7 @@ build, so no artefact can be produced from a tree that does not satisfy them.
     python tools\\build_release.py
 
 The version comes from the package's own ``__version__``; ``--version`` only restates it and
-fails if the two disagree. Output goes to ``%LOCALAPPDATA%\MarkItDownGUI\build`` unless
+fails if the two disagree. Output goes to ``%USERPROFILE%\.markitdown-gui\build`` unless
 ``MDGUI_BUILD_ROOT`` says otherwise.
 
 Steps, in order:
@@ -53,18 +53,22 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 def _default_build_root() -> Path:
     """Return the directory to build into when MDGUI_BUILD_ROOT is not set.
 
-    A build produces roughly 480 MB of regenerable artefacts, which must not land in the source
-    tree or in a synchronising folder. A sibling of the project satisfies neither condition when
-    the project itself lives under OneDrive or similar, so the local application-data directory
-    is preferred where one exists.
+    A build produces roughly 700 MB of regenerable artefacts, which must not land in the source
+    tree, in a synchronising folder such as OneDrive, or at the root of a drive. The local
+    application-data folder looks like the conventional answer and is not: when a build runs
+    from inside a packaged Windows application, as it does when an assistant running in the
+    Claude desktop app builds the project, Windows silently redirects every write under
+    ``AppData`` into that application's private storage. The build then succeeds, and the
+    installer it reports is somewhere the developer cannot see. That happened to the 0.3.0 to
+    0.4.1 builds.
+
+    A folder in the user's profile but outside ``AppData`` is seen identically by every process,
+    packaged or not, so the same files are visible whoever runs the build.
 
     Returns:
         The default build root.
     """
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        return Path(local_app_data) / "MarkItDownGUI" / "build"
-    return PROJECT_ROOT.parent / "markitdown-gui-build"
+    return Path.home() / ".markitdown-gui" / "build"
 
 
 #: Build output location. Override with MDGUI_BUILD_ROOT.

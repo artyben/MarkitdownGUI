@@ -1,13 +1,28 @@
 # Build- and test-time tooling ONLY. None of this is redistributed in the product.
 # The shipped runtime dependency set is build/requirements.lock.
 #
-#   pytest   test runner
-#   fpdf2    generates PDF fixtures for the test corpus (test-only; not imported by the app)
+# Install AFTER the lockfile, in a separate pip command; see the README. Every version is pinned,
+# so an environment built from these two files passes the same gates as the one the release
+# was built in.
 #
-# Also used at build time, installed on demand:
-#   pyinstaller       packaging (GPL-2.0 with bootloader exception - see LICENCE_INVENTORY §3.3)
-#   pip-licenses      licence inventory generation
-#   cyclonedx-bom     SBOM generation
+#   ruff                       lint and format gates
+#   mypy                       strict type-checking gate
+#   pytest                     test runner, and the test-suite gate
+#   fpdf2                      generates PDF fixtures for the test corpus (not imported by the app)
+#   pyinstaller                packaging (GPL-2.0 with bootloader exception; LICENCE_INVENTORY §3.3)
+#   pyinstaller-hooks-contrib  PyInstaller's hooks for third-party packages
+#
+# ruff, mypy and pytest are the versions recorded in docs/CODE_QUALITY_BASELINE.md. fpdf2 and
+# pyinstaller were unpinned until 0.4.1, and the versions 0.4.1 was built with were not
+# recorded; these are the versions the environment was rebuilt with on 3 November 2026. A
+# release build from this environment passed every gate and the frozen self-check, and every
+# code file it bundles is byte-identical to 0.4.1's. What differs is the launcher executable,
+# from this PyInstaller version, and the licence notices, which tools/collect_licences.py
+# gathers from every package installed in the build environment rather than only those shipped.
 
+ruff==0.16.7
+mypy==2.3.1
 pytest==9.1.1
-fpdf2
+fpdf2==2.9.0
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.9

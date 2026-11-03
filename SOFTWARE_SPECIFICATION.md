@@ -777,10 +777,22 @@ review surface, minimal.
 
 ### 7.3 Build process
 
-**Before the build.** A clean Python 3.12 virtual environment, with dependencies installed from
-the hash-pinned lockfile (`build/requirements.lock`) and no unpinned or floating versions, and the
+**Before the build.** A clean Python 3.12 virtual environment in `%USERPROFILE%\.markitdown-gui\venv`,
+with the runtime dependencies installed from the lockfile (`build/requirements.lock`) and the build
+and test tooling from `build/requirements-dev.txt`, both pinning every version exactly, and the
 recognition models fetched. The commands are in the README. These are one-time setup, not part of
 the build command.
+
+Build output goes to `%USERPROFILE%\.markitdown-gui\build`. It is outside `AppData` because a build
+run from inside a packaged Windows application has its `AppData` writes silently redirected into
+that application's private storage, which is what happened to the builds from 0.3.0 to 0.4.1.
+
+**Correction, 3 November 2026.** This section described the lockfile as hash-pinned. It never has
+been: it pins all 57 runtime packages to exact versions but carries no hashes, so pip does not
+verify the downloaded files against known digests. The description is now accurate. Adding hashes
+would strengthen the supply-chain guarantee and remains open. The development requirements were
+also incomplete, omitting ruff, mypy and PyInstaller, so an environment built from them could not
+pass the gates; they are now complete and pinned.
 
 **The build command.** `python tools/build_release.py` runs the following in order. A failure at
 any step stops the build, so no artefact can be produced from a tree that does not satisfy them.

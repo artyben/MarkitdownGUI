@@ -64,11 +64,25 @@ sits in one auditable place.
 
 ### Setting up
 
-```bash
-py -3.12 -m venv .venv
-.venv\Scripts\python.exe -m pip install -r build\requirements.lock -r build\requirements-dev.txt
-.venv\Scripts\python.exe tools\fetch_models.py
+The environment lives in `%USERPROFILE%\.markitdown-gui\venv`, beside the build output, rather
+than in the project folder. That keeps several hundred megabytes of dependencies out of the source
+tree and out of any synchronising folder the project sits in, such as OneDrive. It is deliberately
+not under `AppData`: see the note on build output below.
+
+```bat
+py -V:3.12 -m venv "%USERPROFILE%\.markitdown-gui\venv"
+set PY="%USERPROFILE%\.markitdown-gui\venv\Scripts\python.exe"
+%PY% -m pip install -r build\requirements.lock
+%PY% -m pip install -r build\requirements-dev.txt
+%PY% tools\fetch_models.py
 ```
+
+The two requirement files are installed in separate commands. The first is the runtime set that
+ships with the product; the second is build and test tooling that does not. Both pin every
+version exactly. Neither is hash-pinned.
+
+The commands below assume that interpreter, either by activating the environment
+(`"%USERPROFILE%\.markitdown-gui\venv\Scripts\activate.bat"`) or by calling it by path.
 
 `tools/fetch_models.py` is the **only** part of the project permitted to use the network. It
 downloads the OCR models once, at build time, and records their hashes; the application itself
@@ -94,9 +108,15 @@ suite, checks the traceability matrix is current, collects licence notices, free
 PyInstaller, self-checks the frozen artefact, compiles the installer, and records the SHA-256.
 If any gate fails, no installer is produced.
 
-Build output defaults to `%LOCALAPPDATA%\MarkItDownGUI\build`, keeping ~480 MB of regenerable
+Build output defaults to `%USERPROFILE%\.markitdown-gui\build`, keeping ~700 MB of regenerable
 artefacts out of the source tree and out of any synchronising folder the project sits in;
-override with `MDGUI_BUILD_ROOT`.
+override with `MDGUI_BUILD_ROOT`. Installers land in its `release` folder.
+
+It is deliberately not under `AppData`. When the build runs from inside a packaged Windows
+application, such as an assistant working in the Claude desktop app, Windows silently redirects
+writes under `AppData` into that application's private storage: the build reports an installer
+the developer cannot find. A folder in the profile but outside `AppData` looks the same to every
+process. Builds 0.3.0 to 0.4.1 were affected, and were moved to the new location afterwards.
 
 ### Before sharing the project
 
