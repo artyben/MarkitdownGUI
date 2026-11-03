@@ -1,6 +1,6 @@
 # MarkItDown GUI — Software Specification
 
-**Document version:** 2.2 · **Date:** 30 September 2026 · **Product version:** 0.4.1
+**Document version:** 2.3 · **Date:** 3 November 2026 · **Product version:** 0.4.2
 
 This document describes what the software does, how it is built, and how it satisfies the
 operating constraints set for it. Sections 1 to 8 describe the product. Section 9 states each
@@ -668,8 +668,18 @@ Every component is under a permissive licence (MIT, BSD, Apache-2.0, PSF or equi
 no strong copyleft obligation on the distributed application. Two components warrant explicit
 explanation and are addressed in §6.4.
 
-Obligations discharged: retention of copyright and licence notices for all bundled components,
-shipped in `resources/licences/` and surfaced in the application's **About → Licences** dialog.
+Obligations discharged: retention of copyright and licence notices for all bundled components.
+They are collected into `resources/licences/` and installed with the application, in the
+`_internal\licences` folder of its installation directory, indexed by `THIRD-PARTY-NOTICES.md`.
+The notices list exactly what ships: the runtime packages in the lockfile, and PyInstaller, whose
+bootloader is compiled into the executable (requirement L1.1).
+
+**Correction, 3 November 2026.** This section said the notices were also shown in an
+**About → Licences** dialog in the application. There is no such dialog and there never was;
+shipping the texts with the application is what discharges the obligation. Separately, every
+release up to 0.4.1 listed the build and test tools as bundled components, because the notices
+were collected from everything installed in the build environment: 0.4.1 named 100 components
+where 57 ship. Fixed in 0.4.2.
 
 ### 6.2 Primary components
 

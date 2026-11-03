@@ -1,6 +1,6 @@
 # MarkItDown GUI — Compliance Pack
 
-**Product:** MarkItDown GUI 0.4.1 · **Date:** 30 September 2026
+**Product:** MarkItDown GUI 0.4.2 · **Date:** 3 November 2026
 **Audience:** information security, application approval and compliance reviewers.
 
 This pack states what the application does, what it does not do, and for each claim the evidence
@@ -480,7 +480,7 @@ such a change fails the build rather than reaching a user. Requirement A1.5.
   runs only on the build machine and is the only part of the project permitted to use the network.
   Its output is hash-verified against the pinned manifest.
 
-Released build 0.4.1: installer SHA-256 `BA0947410CB4A18BBA31FBBDFC730E3FB6BFD617FBD910F10DE76495E2A43545`, recorded in `release/BUILD_REPORT-0.4.1.md`.
+Released build 0.4.2: installer SHA-256 `DA7E23FBBDAA2AB35A291926127DCDA33AE8D824C01342F494E8928BF863ECD2`, recorded in `release/BUILD_REPORT-0.4.2.md`.
 
 ### 9.1 Code signing — outstanding
 

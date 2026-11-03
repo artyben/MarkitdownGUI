@@ -19,8 +19,14 @@
 | MPL-2.0 (weak, file-level) | 2 | Retain notice — see §3 |
 | **Strong copyleft (GPL/AGPL/LGPL)** | **0** | **None** |
 
-All obligations are discharged by shipping the collected licence texts in
-`resources/licences/` and surfacing them via **About → Licences** in the application.
+All obligations are discharged by shipping the collected licence texts with the application:
+they are collected into `resources/licences/` and installed in the `_internal\licences` folder of
+the installation directory, indexed by `THIRD-PARTY-NOTICES.md`.
+
+**Correction, 3 November 2026.** This previously said the texts were also surfaced through an
+**About → Licences** dialog. No such dialog exists. And until 0.4.2 the shipped index also listed
+the build and test tooling installed alongside the runtime, naming 100 components in 0.4.1 where
+57 ship; it now lists exactly the lockfile's 57, plus PyInstaller for its embedded bootloader.
 
 ---
 

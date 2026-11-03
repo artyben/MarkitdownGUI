@@ -122,6 +122,14 @@ SECTIONS = {
         "run resumed rather than repeated, and settings chosen by analysis recorded alongside "
         "the advice that chose them.",
     ),
+    "test_licences.py": (
+        "Licence notices",
+        "Holds the licence notices that ship with the product to what actually ships: the "
+        "runtime lockfile and PyInstaller, whose bootloader is embedded, and nothing else. Runs "
+        "in a build environment with the test tools installed, so it would catch them being "
+        "listed, which every release up to 0.4.1 did. A missing package or a version other than "
+        "the one pinned stops the collection.",
+    ),
     "test_stress.py": (
         "Hostile and edge-case inputs",
         "Large documents (120 pages), 50-sheet workbooks, password-protected PDFs, seven classes "

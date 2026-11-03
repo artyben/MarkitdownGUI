@@ -9,16 +9,16 @@ from the suite, so a renamed or deleted test breaks the build rather than leavin
 requirement apparently verified by a test that no longer runs.
 `tools/build_release.py` regenerates it and fails if the committed copy is out of date.
 
-**Generated:** 30 September 2026
+**Generated:** 03 November 2026
 
 ## Summary
 
 | Measure | Count |
 |---|---|
-| Requirements | 47 |
-| Test cases in the suite | 284 |
-| Distinct test functions | 247 |
-| Test functions cited as evidence | 210 |
+| Requirements | 48 |
+| Test cases in the suite | 291 |
+| Distinct test functions | 254 |
+| Test functions cited as evidence | 217 |
 
 The case count exceeds the function count because some tests run once per input format.
 Tests not cited here verify behaviour at a finer grain than a requirement statement, or
@@ -76,6 +76,7 @@ requirement is broken.
 | F5.3 | Filenames in any script or character set are handled. | 1 |
 | F5.4 | An externally referenced image is never fetched. | 2 |
 | F5.5 | Image export requires an explicit destination. | 1 |
+| L1.1 | The shipped licence notices list exactly the components that ship. | 7 |
 
 ## Operating constraints
 
@@ -740,6 +741,26 @@ Enabling export without selecting an output folder raises rather than choosing a
 **Verified by:**
 
 - `tests/test_image_export.py::test_export_requires_an_output_folder`
+
+## Licence notices
+
+Every bundled component is under a permissive or weak-copyleft licence whose only obligation is retaining its notice. The notices ship with the product and must describe what ships.
+
+### L1.1 — The shipped licence notices list exactly the components that ship.
+
+Notices are collected for the runtime packages pinned in the lockfile, which is also the set the SBOM itemises, and for PyInstaller, whose bootloader is compiled into the executable. Nothing else installed in the build environment is included. A shipped package that is missing, or installed at a version other than the one pinned, stops the collection, and therefore the build.
+
+**Implemented in:** `tools/collect_licences.py`
+
+**Verified by:**
+
+- `tests/test_licences.py::test_the_index_lists_exactly_what_ships`
+- `tests/test_licences.py::test_a_build_tool_is_not_listed_although_it_is_installed`
+- `tests/test_licences.py::test_pyinstaller_is_listed_because_its_bootloader_ships`
+- `tests/test_licences.py::test_each_listed_notice_file_is_written`
+- `tests/test_licences.py::test_a_shipped_package_that_is_not_installed_stops_the_collection`
+- `tests/test_licences.py::test_a_version_other_than_the_one_pinned_stops_the_collection`
+- `tests/test_licences.py::test_the_committed_notices_are_current`
 
 ## Requirements verified other than by test
 

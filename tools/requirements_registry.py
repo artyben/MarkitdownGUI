@@ -52,6 +52,7 @@ STRESS = "tests/test_stress.py"
 ADV = "tests/test_advisor.py"
 COMPLETE = "tests/test_completeness_and_calibration.py"
 HEADLESS = "tests/test_headless.py"
+LIC = "tests/test_licences.py"
 
 
 OPERATING_CONSTRAINTS = RequirementGroup(
@@ -942,6 +943,39 @@ HEADLESS_OPERATION = RequirementGroup(
 )
 
 
+LICENSING = RequirementGroup(
+    title="Licence notices",
+    summary=(
+        "Every bundled component is under a permissive or weak-copyleft licence whose only "
+        "obligation is retaining its notice. The notices ship with the product and must describe "
+        "what ships."
+    ),
+    requirements=[
+        Requirement(
+            id="L1.1",
+            statement="The shipped licence notices list exactly the components that ship.",
+            mechanism=(
+                "Notices are collected for the runtime packages pinned in the lockfile, which is "
+                "also the set the SBOM itemises, and for PyInstaller, whose bootloader is compiled "
+                "into the executable. Nothing else installed in the build environment is "
+                "included. A shipped package that is missing, or installed at a version other "
+                "than the one pinned, stops the collection, and therefore the build."
+            ),
+            implemented_by=("tools/collect_licences.py",),
+            verified_by=(
+                f"{LIC}::test_the_index_lists_exactly_what_ships",
+                f"{LIC}::test_a_build_tool_is_not_listed_although_it_is_installed",
+                f"{LIC}::test_pyinstaller_is_listed_because_its_bootloader_ships",
+                f"{LIC}::test_each_listed_notice_file_is_written",
+                f"{LIC}::test_a_shipped_package_that_is_not_installed_stops_the_collection",
+                f"{LIC}::test_a_version_other_than_the_one_pinned_stops_the_collection",
+                f"{LIC}::test_the_committed_notices_are_current",
+            ),
+        ),
+    ],
+)
+
+
 ROBUSTNESS = RequirementGroup(
     title="Robustness",
     summary=(
@@ -1022,4 +1056,5 @@ GROUPS: tuple[RequirementGroup, ...] = (
     HEADLESS_OPERATION,
     INTERFACE,
     ROBUSTNESS,
+    LICENSING,
 )

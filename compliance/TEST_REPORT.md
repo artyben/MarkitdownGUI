@@ -1,13 +1,13 @@
 # Test Report
 
-**Product:** MarkItDown GUI 0.4.1 · **Date:** 30 September 2026
+**Product:** MarkItDown GUI 0.4.2 · **Date:** 03 November 2026
 **Platform:** Windows · Python 3.12.10
 
 Generated from an actual test run by `tools/generate_test_report.py`, which records each test's outcome from pytest's own reports. The report is not written if any test file that ran has no section below, so it cannot understate what the suite covers.
 
 ## Result: **ALL TESTS PASSED**
 
-`284 passed in 144.5s`
+`291 passed in 139.1s`
 
 The whole suite runs as a build gate. `tools/build_release.py` runs it before packaging and produces no installer if any test fails. Which test verifies which requirement is recorded in `../docs/TRACEABILITY.md`, generated from the same suite.
 
@@ -24,8 +24,9 @@ The whole suite runs as a build gate. `tools/build_release.py` runs it before pa
 | Reporting what a conversion lost, and estimating honestly | 24 | PASS |
 | Advice on settings before converting | 27 | PASS |
 | Operation without the interface | 15 | PASS |
+| Licence notices | 7 | PASS |
 | Hostile and edge-case inputs | 28 | PASS |
-| **Total** | **284** | **PASS** |
+| **Total** | **291** | **PASS** |
 
 ---
 
@@ -96,6 +97,12 @@ Fixes each of the analyser's rules against a fixture exhibiting the condition it
 `tests/test_headless.py` — 15 tests, all passing
 
 Drives the command-line entry point: conversion and analysis, usage errors and a missing source reported with distinct exit codes, one damaged file not stopping a run, failures reported by kind, content loss reported in the JSON record, an interrupted run resumed rather than repeated, and settings chosen by analysis recorded alongside the advice that chose them.
+
+### Licence notices
+
+`tests/test_licences.py` — 7 tests, all passing
+
+Holds the licence notices that ship with the product to what actually ships: the runtime lockfile and PyInstaller, whose bootloader is embedded, and nothing else. Runs in a build environment with the test tools installed, so it would catch them being listed, which every release up to 0.4.1 did. A missing package or a version other than the one pinned stops the collection.
 
 ### Hostile and edge-case inputs
 

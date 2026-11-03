@@ -68,7 +68,7 @@ for model in sorted((RESOURCES / "models").glob("*")):
     if model.is_file():
         datas.append((str(model), "models"))
 
-# Licence texts, surfaced via About -> Licences.
+# Licence texts, installed in _internal\licences. They are not shown in the interface.
 licences = RESOURCES / "licences"
 if licences.is_dir():
     for item in sorted(licences.glob("*")):
